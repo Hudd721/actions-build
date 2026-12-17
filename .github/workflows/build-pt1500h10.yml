@@ -221,11 +221,13 @@ jobs:
           grep -q "^CONFIG_PACKAGE_uhttpd=y" .config || { echo "MISSING: uhttpd (web server)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-base=y" .config || { echo "MISSING: luci-base"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-firewall=y" .config || { echo "MISSING: luci-app-firewall"; exit 1; }
-          grep -q "^CONFIG_LUCI_LANG_zh_Hans=y" .config || { echo "MISSING: CONFIG_LUCI_LANG_zh_Hans (中文语言包总开关)"; exit 1; }
+          grep -q "^CONFIG_LUCI_LANG_zh_Hans=y" .config || { echo "MISSING: CONFIG_LUCI_LANG_zh_Hans (中文语言包伞开关)"; exit 1; }
+          # 伞开关生效确认 + 手写 i18n 插件（multiwan）显式行确认
+          grep -q "^CONFIG_PACKAGE_luci-i18n-base-zh-cn=y" .config || { echo "MISSING: luci-i18n-base-zh-cn (伞开关未生效)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-i18n-rtl9617c-multiwan-zh-cn=y" .config || { echo "MISSING: luci-i18n-rtl9617c-multiwan-zh-cn (多WAN中文包)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-pon=y" .config || { echo "MISSING: luci-app-rtl9617c-pon (PON 管理面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-qos-v2=y" .config || { echo "MISSING: luci-app-rtl9617c-qos-v2 (QoS 面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-multiwan=y" .config || { echo "MISSING: luci-app-rtl9617c-multiwan (多WAN面板)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-i18n-rtl9617c-multiwan-zh-cn=y" .config || { echo "MISSING: luci-i18n-rtl9617c-multiwan-zh-cn (多WAN中文包)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_rtp2httpd=y" .config || { echo "MISSING: rtp2httpd (IPTV组播转单播)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-rtp2httpd=y" .config || { echo "MISSING: luci-app-rtp2httpd (rtp2httpd面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_wireguard-tools=y" .config || { echo "MISSING: wireguard-tools"; exit 1; }
@@ -355,4 +357,3 @@ jobs:
             --prerelease=false \
             release/* || \
           echo "WARN: release creation failed, firmware is still available in artifacts"
-# 注：部分内容可能由AI生成
