@@ -170,18 +170,28 @@ jobs:
             [ -e "$f" ] && touch -h -d "$FUT" "$f" || true
           done
 
-      # 必须在 clone 之后恢复 ccache/dl 缓存
-      - name: Restore ccache & dl cache
+      # 必须在 clone 之后恢复缓存。ccache 与 dl 拆成两个独立缓存：
+      # dl 缓存一旦被污染（如 go-mod-cache 下载不完整导致 Go 包编译
+      # 报 "no required module provides package .../internal/xsocket"），
+      # 把 dl key 的 v2 改成 v3 即可丢弃坏缓存重下，ccache 不受影响。
+      - name: Restore ccache
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
         uses: actions/cache@v4
         with:
-          path: |
-            zwrt/.ccache
-            zwrt/dl
+          path: zwrt/.ccache
           key: zwrt-ccache-pt1500h10-${{ hashFiles('configs/pt1500h10.config') }}-${{ github.run_id }}
           restore-keys: |
             zwrt-ccache-pt1500h10-${{ hashFiles('configs/pt1500h10.config') }}-
             zwrt-ccache-pt1500h10-
+
+      - name: Restore dl cache
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
+        uses: actions/cache@v4
+        with:
+          path: zwrt/dl
+          key: zwrt-dl-pt1500h10-v2-${{ github.run_id }}
+          restore-keys: |
+            zwrt-dl-pt1500h10-v2-
 
       - name: Update & install feeds
         working-directory: zwrt
