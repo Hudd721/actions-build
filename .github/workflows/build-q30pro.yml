@@ -11,6 +11,10 @@ on:
         description: "源码分支"
         required: true
         default: "openwrt-24.10-6.6"
+      source_commit:
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-17 上游推送 c377f2a9 重构 hnat/ethernet 补丁但编不过内核（含 test 实验补丁），暂钉在最后一个已知良好 c7b9308b；等上游修复后清空此输入即可"
+        required: false
+        default: "c7b9308b"
       config_file:
         description: "配置文件路径"
         required: true
@@ -88,11 +92,17 @@ jobs:
         run: |
           REPO="${{ inputs.source_repo || 'padavanonly/immortalwrt-mt798x-6.6' }}"
           BRANCH="${{ inputs.source_branch || 'openwrt-24.10-6.6' }}"
+          PIN="${{ inputs.source_commit || 'c7b9308b' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
+          if [ -n "$PIN" ]; then
+            echo "钉住源码到 commit: $PIN"
+            git -C zwrt fetch --depth=1 origin "$PIN"
+            git -C zwrt checkout --detach FETCH_HEAD
+          fi
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
-          echo "repo=${REPO}@${BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "repo=${REPO}@${SHA}" >> "$GITHUB_OUTPUT"
           echo "tag=q30pro-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
 
       # =========================================================
@@ -342,3 +352,4 @@ jobs:
             --prerelease=false \
             release/*.bin || \
           echo "WARN: release creation failed, firmware is still available in artifacts"
+# 注：部分内容可能由AI生成
