@@ -179,12 +179,25 @@ jobs:
           # lucky（含守护进程二进制内嵌 + LuCI 面板）：sirpdboy 打包，
           # lucky 包在编译期从 gdy666/lucky Release 拉取官方预编译二进制
           echo "src-git lucky https://github.com/sirpdboy/luci-app-lucky.git" >> feeds.conf.default
+          # luci-app-adguardhome 只存在于 immortalwrt/luci 的 master 分支，
+          # 本树的 feeds.conf.default 锁定 openwrt-24.10 分支（没有该应用）。
+          # 追加补充 feed 后用「定点安装」只取这一个包；
+          # 包解析按 feed 声明顺序取第一个提供者，24.10 主 luci feed 在前，
+          # 因此不会把 master 的其他应用混入构建。
+          echo "src-git luci_adg https://github.com/immortalwrt/luci.git;master" >> feeds.conf.default
 
       - name: Update & install feeds
         working-directory: zwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          ./scripts/feeds install luci-app-adguardhome
+          # master 版应用要求 adguardhome >= 0.107.73-r3，而 24.10 feed 的守护进程是
+          # 0.107.57（配套 Go 1.23 工具链；0.107.73+ 全部要求 go 1.25+，24.10 编不动）。
+          # 删掉该版本约束行，让应用接受 24.10 自带守护进程 —— 混分支场景的标准做法。
+          sed -i '/LUCI_EXTRA_DEPENDS/d' feeds/luci_adg/applications/luci-app-adguardhome/Makefile
+          echo "=== 应用 Makefile 校验（EXTRA_DEPENDS 应已删除）==="
+          grep -c "LUCI_EXTRA_DEPENDS" feeds/luci_adg/applications/luci-app-adguardhome/Makefile || echo "[OK] 版本约束已移除"
 
       - name: Apply .config
         env:
@@ -329,4 +342,3 @@ jobs:
             --prerelease=false \
             release/*.bin || \
           echo "WARN: release creation failed, firmware is still available in artifacts"
-# 注：部分内容可能由AI生成
