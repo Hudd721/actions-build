@@ -1,0 +1,332 @@
+name: Build Q30 Pro (padavanonly/immortalwrt-mt798x-6.6)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: "源码仓库"
+        required: true
+        default: "padavanonly/immortalwrt-mt798x-6.6"
+      source_branch:
+        description: "源码分支"
+        required: true
+        default: "openwrt-24.10-6.6"
+      config_file:
+        description: "配置文件路径"
+        required: true
+        default: "configs/q30pro.config"
+      enable_ccache:
+        description: "启用 ccache + dl 缓存加速"
+        type: boolean
+        default: true
+      enable_toolchain_cache:
+        description: "启用工具链缓存（指纹不变时跳过工具链编译，省 20~40 分钟）"
+        type: boolean
+        default: true
+      overlay_modules:
+        description: "要打包进固件的 overlay 配置模块（逗号分隔，见 overlay/q30pro/ 目录）"
+        required: true
+        default: "base,adguardhome"
+      all_kmods:
+        description: "同时编译全部 kmod 并打包（自建 kmod 软件源用，编译时间显著增加）"
+        type: boolean
+        default: false
+  push:
+    branches: [master, main]
+    paths:
+      - "configs/q30pro.config"
+      - "overlay/q30pro/**"
+      - ".github/workflows/build-q30pro.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-q30pro
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build jcg_q30-pro firmware (旁路由)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    env:
+      DEVICE: q30pro
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: file_macro,locale,time_macros
+      CCACHE_MAXSIZE: 4G
+
+    steps:
+      - name: Checkout config repo (actions-build)
+        uses: actions/checkout@v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/lib/jvm || true
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext \
+            gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 \
+            libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev \
+            lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 \
+            python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons \
+            squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd \
+            zlib1g-dev zstd
+
+      - name: Clone upstream source
+        id: src
+        run: |
+          REPO="${{ inputs.source_repo || 'padavanonly/immortalwrt-mt798x-6.6' }}"
+          BRANCH="${{ inputs.source_branch || 'openwrt-24.10-6.6' }}"
+          git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
+          SHA=$(git -C zwrt rev-parse --short HEAD)
+          DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "repo=${REPO}@${BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "tag=q30pro-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
+
+      # =========================================================
+      # 工具链指纹：tools/ + toolchain/ + 目标平台定义的文件级哈希。
+      # 指纹不变 → 命中缓存跳过 tools+工具链编译；
+      # 指纹变化（升级源码/内核版本）→ 正常编译并回写新缓存。
+      # =========================================================
+      - name: Compute toolchain fingerprint
+        id: tc
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_toolchain_cache }}
+        working-directory: zwrt
+        run: |
+          FP="$(
+            {
+              find tools toolchain include -type f -print0 2>/dev/null \
+                | LC_ALL=C sort -z | xargs -0 md5sum 2>/dev/null
+              for f in target/linux/mediatek/Makefile target/linux/mediatek/config-*; do
+                [ -f "$f" ] && md5sum "$f"
+              done
+            } | md5sum | cut -c1-16
+          )"
+          echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
+          echo "工具链指纹: ${FP}"
+
+      - name: Restore toolchain cache
+        id: tc_cache
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_toolchain_cache }}
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            zwrt/staging_dir/host
+            zwrt/staging_dir/toolchain-*
+            zwrt/build_dir/toolchain-*
+            zwrt/build_dir/host
+          key: q30pro-toolchain-v1-${{ steps.tc.outputs.fingerprint }}
+
+      - name: Fix cache timestamps
+        if: steps.tc_cache.outputs.cache-matched-key != ''
+        working-directory: zwrt
+        run: |
+          DIRS="staging_dir/host build_dir/host"
+          for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
+
+          FUT=$(date -d 'now + 6 hours' '+%Y-%m-%d %H:%M:%S')
+          echo "戳记统一推到: ${FUT}"
+
+          find $DIRS -type f \
+            ! -path '*/stamp/*' ! -name '.built*' ! -name '.configured*' \
+            ! -name '.prepared*' ! -name '.installed*' \
+            -exec touch -h {} + 2>/dev/null || true
+
+          find $DIRS \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' \
+               -o -name '.prepared*' -o -name '.installed*' \) \
+            -exec touch -h -d "$FUT" {} + 2>/dev/null || true
+
+          for f in staging_dir/.prepared staging_dir/host/.prepared; do
+            [ -e "$f" ] && touch -h -d "$FUT" "$f" || true
+          done
+
+      # 必须在 clone 之后恢复缓存。ccache 与 dl 拆成两个独立缓存：
+      # dl 缓存被污染时把 key 的 v2 改成 v3 丢弃重下即可，ccache 不受影响。
+      - name: Restore ccache
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
+        uses: actions/cache@v4
+        with:
+          path: zwrt/.ccache
+          key: zwrt-ccache-q30pro-${{ hashFiles('configs/q30pro.config') }}-${{ github.run_id }}
+          restore-keys: |
+            zwrt-ccache-q30pro-${{ hashFiles('configs/q30pro.config') }}-
+            zwrt-ccache-q30pro-
+
+      - name: Restore dl cache
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
+        uses: actions/cache@v4
+        with:
+          path: zwrt/dl
+          key: zwrt-dl-q30pro-v2-${{ github.run_id }}
+          restore-keys: |
+            zwrt-dl-q30pro-v2-
+
+      - name: Add custom feeds / plugins
+        working-directory: zwrt
+        run: |
+          # lucky（含守护进程二进制内嵌 + LuCI 面板）：sirpdboy 打包，
+          # lucky 包在编译期从 gdy666/lucky Release 拉取官方预编译二进制
+          echo "src-git lucky https://github.com/sirpdboy/luci-app-lucky.git" >> feeds.conf.default
+
+      - name: Update & install feeds
+        working-directory: zwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Apply .config
+        env:
+          CONFIG_FILE: ${{ inputs.config_file || 'configs/q30pro.config' }}
+          ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
+          ALL_KMODS: ${{ inputs.all_kmods || false }}
+        run: |
+          cp "${CONFIG_FILE}" zwrt/.config
+          if [ "${ENABLE_CCACHE}" = "true" ]; then
+            printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> zwrt/.config
+          fi
+          if [ "${ALL_KMODS}" = "true" ]; then
+            echo "CONFIG_ALL_KMODS=y" >> zwrt/.config
+          fi
+          cd zwrt
+          make defconfig
+          echo "=== 关键配置校验 ==="
+          grep -q "^CONFIG_TARGET_mediatek_filogic_DEVICE_jcg_q30-pro=y" .config || { echo "MISSING: device profile (jcg_q30-pro)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci=y" .config || { echo "MISSING: luci"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_uhttpd=y" .config || { echo "MISSING: uhttpd (web server)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_adguardhome=y" .config || { echo "MISSING: adguardhome"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-adguardhome=y" .config || { echo "MISSING: luci-app-adguardhome"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_lucky=y" .config || { echo "MISSING: lucky (守护进程)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-lucky=y" .config || { echo "MISSING: luci-app-lucky"; exit 1; }
+          grep -q "^CONFIG_LUCI_LANG_zh_Hans=y" .config || { echo "MISSING: CONFIG_LUCI_LANG_zh_Hans (中文语言包伞开关)"; exit 1; }
+          # 伞开关生效确认（luci.mk 应用中文包全部由它带出）
+          grep -q "^CONFIG_PACKAGE_luci-i18n-base-zh-cn=y" .config || { echo "MISSING: luci-i18n-base-zh-cn (伞开关未生效)"; exit 1; }
+          echo "[OK] jcg_q30-pro + LuCI 中文 + AdGuard Home + Lucky 配置校验通过"
+
+      # overlay 配置注入：overlay/q30pro/<模块>/files/ → zwrt/files/
+      - name: Apply overlay (runtime customization)
+        env:
+          OVERLAY_MODULES: ${{ inputs.overlay_modules || 'base,adguardhome' }}
+        run: |
+          IFS=',' read -ra MODS <<< "${OVERLAY_MODULES}"
+          for m in "${MODS[@]}"; do
+            m="$(echo "$m" | xargs)"
+            src="$GITHUB_WORKSPACE/overlay/${DEVICE}/$m/files"
+            if [ -d "$src" ]; then
+              mkdir -p zwrt/files
+              cp -a "$src/." zwrt/files/
+              echo "[overlay] 已应用模块: $m"
+            else
+              echo "[overlay] 跳过不存在的模块: $m ($src 不存在)"
+            fi
+          done
+          chmod +x zwrt/files/etc/uci-defaults/* 2>/dev/null || true
+          echo "=== 最终 overlay 文件清单 ==="
+          find zwrt/files -type f 2>/dev/null | sort
+
+      - name: Download all sources
+        working-directory: zwrt
+        run: |
+          make download -j$(nproc) || make download -j1 V=s
+          find dl -size -1024c -exec rm -f {} \; 2>/dev/null || true
+          df -h /
+
+      - name: Build firmware
+        working-directory: zwrt
+        env:
+          ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
+        run: |
+          if [ "${ENABLE_CCACHE}" = "true" ]; then
+            CCACHE_DIR="$PWD/.ccache" ccache -z || true
+          fi
+          make -j$(nproc) || make -j1 || make -j1 V=s
+          df -h /
+          if [ "${ENABLE_CCACHE}" = "true" ]; then
+            echo "===== ccache 命中率统计 ====="
+            CCACHE_DIR="$PWD/.ccache" ccache -s || true
+          fi
+
+      # 编译成功（哪怕后面发布失败）后回写工具链缓存：
+      # 仅当工具链完成戳存在时才保存，避免把半成品存进缓存污染后续构建
+      - name: Check toolchain stamp
+        id: tcok
+        if: always()
+        working-directory: zwrt
+        run: |
+          if ls staging_dir/toolchain-*/stamp/.gcc_final_installed >/dev/null 2>&1; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "✅ 工具链完成戳存在，可保存缓存"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::工具链完成戳不存在，跳过缓存保存"
+          fi
+
+      - name: Save toolchain cache
+        if: >-
+          always()
+          && steps.tcok.outputs.ok == 'true'
+          && steps.tc.outputs.fingerprint != ''
+          && steps.tc_cache.outputs.cache-hit != 'true'
+          && (github.event_name != 'workflow_dispatch' || inputs.enable_toolchain_cache)
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            zwrt/staging_dir/host
+            zwrt/staging_dir/toolchain-*
+            zwrt/build_dir/toolchain-*
+            zwrt/build_dir/host
+          key: q30pro-toolchain-v1-${{ steps.tc.outputs.fingerprint }}
+
+      - name: Collect release files (firmware + optional kmod feed)
+        env:
+          ALL_KMODS: ${{ inputs.all_kmods || false }}
+        run: |
+          mkdir -p release
+          find zwrt/bin/targets/mediatek/filogic -maxdepth 1 -type f -exec cp -v {} release/ \;
+          if [ "${ALL_KMODS}" = "true" ] && [ -d zwrt/bin/targets/mediatek/filogic/packages ]; then
+            tar -C zwrt/bin/targets/mediatek/filogic -cf - packages | zstd -T0 -9 -o release/q30pro-kmods-packages.tar.zst
+          fi
+          ls -lh release/
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-jcg_q30-pro-${{ steps.src.outputs.sha }}
+          path: zwrt/bin/targets/mediatek/filogic/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create release with firmware images
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OVERLAY_MODULES: ${{ inputs.overlay_modules || 'base,adguardhome' }}
+        run: |
+          TAG="${{ steps.src.outputs.tag }}"
+          gh release create "$TAG" \
+            --title "JCG Q30 Pro 旁路由 (${{ steps.src.outputs.repo }} @ ${{ steps.src.outputs.sha }})" \
+            --notes "自动云编译产物（旁路由模式）
+          - 源码: ${{ steps.src.outputs.repo }} @ ${{ steps.src.outputs.sha }}
+          - 机型: JCG Q30 Pro (jcg_q30-pro, MT7981A)
+          - overlay 模块: ${OVERLAY_MODULES}
+          - 旁路由: LAN 192.168.2.99/255.255.254.0, 网关/DNS 指向主路由 192.168.2.1
+          - DHCPv4/RA 已关闭, WAN 口闲置（LAN 口接主路由 LAN）
+          - DNS: AdGuard Home 接管 53 端口 (dnsmasq 退守 54), 管理页 :3000, admin
+          - 提醒: 主路由 DHCP 下发的 DNS 建议改为 192.168.2.99
+          - 插件: Lucky (含 LuCI 面板) + WireGuard + LuCI 中文界面 (Argon 主题)
+          - 时区: Asia/Shanghai
+          - 刷机: factory.bin (breed/TFTP 全新刷写) / sysupgrade.bin (已刷机后升级)" \
+            --prerelease=false \
+            release/*.bin || \
+          echo "WARN: release creation failed, firmware is still available in artifacts"
+# 注：部分内容可能由AI生成
