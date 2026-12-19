@@ -95,9 +95,18 @@ jobs:
           PIN="${{ inputs.source_commit || 'c7b9308b' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
           if [ -n "$PIN" ]; then
-            echo "钉住源码到 commit: $PIN"
-            git -C zwrt fetch --depth=1 origin "$PIN"
-            git -C zwrt checkout --detach FETCH_HEAD
+            # GitHub 拒绝按任意历史 SHA 拉取（只允许分支/tag 尖端，实测复现
+            # "couldn't find remote ref"），改用自适应加深：向历史回溯直到 PIN 可达
+            echo "钉住源码到 commit: $PIN（浅历史自适应加深）"
+            DEPTH=8
+            for _ in 1 2 3 4 5 6; do
+              git -C zwrt cat-file -e "$PIN^{commit}" 2>/dev/null && break
+              git -C zwrt fetch -q --deepen=$DEPTH origin "$BRANCH" || true
+              DEPTH=$((DEPTH * 2))
+            done
+            git -C zwrt cat-file -e "$PIN^{commit}" 2>/dev/null \
+              || { echo "ERROR: $PIN 不在 $BRANCH 近期历史中（上游可能重写过历史），请更新 source_commit 输入"; exit 1; }
+            git -C zwrt checkout -q --detach "$PIN"
           fi
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
@@ -206,8 +215,15 @@ jobs:
           # 0.107.57（配套 Go 1.23 工具链；0.107.73+ 全部要求 go 1.25+，24.10 编不动）。
           # 删掉该版本约束行，让应用接受 24.10 自带守护进程 —— 混分支场景的标准做法。
           sed -i '/LUCI_EXTRA_DEPENDS/d' feeds/luci_adg/applications/luci-app-adguardhome/Makefile
+          # 注入简体中文 po：上游应用只有 lo 语言（无 zh_Hans），伞开关无从生成语言包。
+          # 注入后 luci.mk 会生成 luci-i18n-adguardhome-zh-cn 并被 LUCI_LANG_zh_Hans 选中。
+          # （翻译文件与 sg350h 通用：两边是同一款应用）
+          mkdir -p feeds/luci_adg/applications/luci-app-adguardhome/po/zh_Hans
+          cp "$GITHUB_WORKSPACE/i18n/luci-app-adguardhome/zh_Hans.po" \
+            feeds/luci_adg/applications/luci-app-adguardhome/po/zh_Hans/adguardhome.po
           echo "=== 应用 Makefile 校验（EXTRA_DEPENDS 应已删除）==="
           grep -c "LUCI_EXTRA_DEPENDS" feeds/luci_adg/applications/luci-app-adguardhome/Makefile || echo "[OK] 版本约束已移除"
+          echo "[i18n] adguardhome 中文 po 已注入"
 
       - name: Apply .config
         env:
@@ -230,6 +246,7 @@ jobs:
           grep -q "^CONFIG_PACKAGE_uhttpd=y" .config || { echo "MISSING: uhttpd (web server)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_adguardhome=y" .config || { echo "MISSING: adguardhome"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-adguardhome=y" .config || { echo "MISSING: luci-app-adguardhome"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-i18n-adguardhome-zh-cn=y" .config || { echo "MISSING: luci-i18n-adguardhome-zh-cn (ADG 中文 po 注入失败)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_lucky=y" .config || { echo "MISSING: lucky (守护进程)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-lucky=y" .config || { echo "MISSING: luci-app-lucky"; exit 1; }
           grep -q "^CONFIG_LUCI_LANG_zh_Hans=y" .config || { echo "MISSING: CONFIG_LUCI_LANG_zh_Hans (中文语言包伞开关)"; exit 1; }
