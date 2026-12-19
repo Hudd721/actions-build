@@ -123,18 +123,22 @@ jobs:
       - name: Add custom feeds / plugins (optional)
         working-directory: zwrt
         run: |
-          # 需要第三方插件时按需启用（两种方式任选）：
-          # 【方式 A】追加第三方 feed 源：
-          # echo "src-git extra https://github.com/<owner>/<repo>.git" >> feeds.conf.default
-          # 【方式 B】直接克隆单个插件仓库：
-          # git clone --depth=1 https://github.com/<owner>/<plugin-repo>.git package/custom/<plugin-repo>
-          true
+          # EasyMesh R2（prplMesh 6.2.0 + 盲插自动接管脚本）：fxfall 2026-12-18 新发布的
+          # 实验 feed。不想用的话删掉这一行 + configs/sg350h.config 里的 prplmesh 两行即可
+          echo "src-git zmesh https://github.com/fxfall/zmesh-prplmesh.git" >> feeds.conf.default
 
       - name: Update & install feeds
         working-directory: zwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          # 注入 luci-app-adguardhome 简体中文 po：
+          # 上游应用只有 lo 语言（无 zh_Hans），伞开关无从生成语言包。
+          # 注入后 luci.mk 会生成 luci-i18n-adguardhome-zh-cn 并被 LUCI_LANG_zh_Hans 选中。
+          mkdir -p feeds/luci/applications/luci-app-adguardhome/po/zh_Hans
+          cp "$GITHUB_WORKSPACE/i18n/luci-app-adguardhome/zh_Hans.po" \
+            feeds/luci/applications/luci-app-adguardhome/po/zh_Hans/adguardhome.po
+          echo "[i18n] adguardhome 中文 po 已注入"
 
       - name: Apply .config
         env:
@@ -158,8 +162,11 @@ jobs:
           echo "=== 关键配置校验 ==="
           grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y" .config || { echo "MISSING: device profile"; exit 1; }
           grep -q "^CONFIG_PACKAGE_adguardhome=y" .config || { echo "MISSING: adguardhome"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-i18n-adguardhome-zh-cn=y" .config || { echo "MISSING: luci-i18n-adguardhome-zh-cn (ADG 中文 po 注入失败)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-adguardhome=y" .config || { echo "WARN: luci-app-adguardhome not selected"; }
           grep -q "^CONFIG_PACKAGE_luci-app-fwupdate=y" .config || { echo "WARN: luci-app-fwupdate not selected (OTA 不可用)"; }
+          grep -q "^CONFIG_PACKAGE_prplmesh=y" .config || { echo "WARN: prplmesh (EasyMesh) not selected — 检查 zmesh feed 是否正常"; }
+          grep -q "^CONFIG_PACKAGE_prplmesh-helper=y" .config || { echo "WARN: prplmesh-helper not selected"; }
           echo "[OK] star_sg350h 配置校验通过"
 
       # =========================================================
