@@ -103,9 +103,18 @@ jobs:
           PIN="${{ inputs.source_commit || '51b21e4' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
           if [ -n "$PIN" ]; then
-            echo "钉住源码到 commit: $PIN"
-            git -C zwrt fetch --depth=1 origin "$PIN"
-            git -C zwrt checkout --detach "$PIN"
+            # GitHub 拒绝按任意历史 SHA 拉取（只允许分支/tag 尖端，实测复现
+            # "couldn't find remote ref"），改用自适应加深：向历史回溯直到 PIN 可达
+            echo "钉住源码到 commit: $PIN（浅历史自适应加深）"
+            DEPTH=8
+            for _ in 1 2 3 4 5 6; do
+              git -C zwrt cat-file -e "$PIN^{commit}" 2>/dev/null && break
+              git -C zwrt fetch -q --deepen=$DEPTH origin "$BRANCH" || true
+              DEPTH=$((DEPTH * 2))
+            done
+            git -C zwrt cat-file -e "$PIN^{commit}" 2>/dev/null \
+              || { echo "ERROR: $PIN 不在 $BRANCH 近期历史中（上游可能重写过历史），请更新 source_commit 输入"; exit 1; }
+            git -C zwrt checkout -q --detach "$PIN"
           fi
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
