@@ -416,7 +416,7 @@ jobs:
       # 只在构建成功后写 dl 缓存：失败/取消的运行不再产生半成品快照，从机制上
       # 杜绝 go-mod-cache 残缺反复翻车（v2/v3 两次翻车同一病根）
       - name: Save dl cache (success only)
-        if: ${ success() && (github.event_name != 'workflow_dispatch' || inputs.enable_ccache) }
+        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.enable_ccache) }}
         uses: actions/cache/save@v4
         with:
           path: zwrt/dl
