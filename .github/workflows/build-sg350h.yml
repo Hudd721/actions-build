@@ -95,7 +95,7 @@ jobs:
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           echo "repo=${REPO}@${BRANCH}" >> "$GITHUB_OUTPUT"
-          echo "tag=sg350h-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=sg350h-${DATE}-${SHA}-r${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
       # 必须在 clone 之后恢复缓存。ccache 与 dl 拆成两个独立缓存：
       # dl 缓存一旦被污染（如 go-mod-cache 下载不完整导致 Go 包编译

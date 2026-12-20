@@ -116,7 +116,7 @@ jobs:
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           echo "repo=${REPO}@${SHA}" >> "$GITHUB_OUTPUT"
-          echo "tag=q30pro-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=q30pro-${DATE}-${SHA}-r${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
       # =========================================================
       # 工具链指纹：tools/ + toolchain/ + 目标平台定义的文件级哈希。

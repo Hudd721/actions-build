@@ -12,9 +12,9 @@ on:
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-20 上游树更新导致 packages feed 的 AdGuardHome 升到 1.0.2，与残留的 dl 缓存（go-mod-cache 残缺解压）冲突编不过（internal 包缺失），暂钉在 12-18 成功构建的 51b21e4；上游恢复后清空此输入即可"
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-20 晚前移到 83001fb0（12-19：Wi-Fi 上传修复的 ACE 一致性拆分 + otp/gphy 容错 + packages feed 前移；本机无 WiFi，rtw89 补丁不影响；源码特色功能一律按源码默认，不在 config 干预"
         required: false
-        default: "51b21e4"
+        default: "83001fb0"
       config_file:
         description: "配置文件路径"
         required: true
@@ -100,7 +100,7 @@ jobs:
         run: |
           REPO="${{ inputs.source_repo || 'crysister/rtl9617c-immortalwrt' }}"
           BRANCH="${{ inputs.source_branch || 'master' }}"
-          PIN="${{ inputs.source_commit || '51b21e4' }}"
+          PIN="${{ inputs.source_commit || '83001fb0' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
           if [ -n "$PIN" ]; then
             # GitHub 拒绝按任意历史 SHA 拉取（只允许分支/tag 尖端，实测复现
@@ -120,7 +120,7 @@ jobs:
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           echo "repo=${REPO}@${BRANCH}" >> "$GITHUB_OUTPUT"
-          echo "tag=pt1500h10-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=pt1500h10-${DATE}-${SHA}-r${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
       # =========================================================
       # 工具链指纹：tools/ + toolchain/ + 目标平台定义的文件级哈希。
