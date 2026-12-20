@@ -12,9 +12,9 @@ on:
         required: true
         default: "openwrt-24.10-6.6"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-17 上游推送 c377f2a9 重构 hnat/ethernet 补丁但编不过内核（含 test 实验补丁），暂钉在最后一个已知良好 c7b9308b；等上游修复后清空此输入即可"
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-20 确认：c7b9308b 的 mtk_eth_soc 在内核 6.6.133 下编不过，上游 c377f2a9（mediatek: fix hnat and ethernet drivers）为修复提交，工作流会自动剔除其携带的 999999-test-* 实验补丁"
         required: false
-        default: "c7b9308b"
+        default: "c377f2a9"
       config_file:
         description: "配置文件路径"
         required: true
@@ -92,7 +92,7 @@ jobs:
         run: |
           REPO="${{ inputs.source_repo || 'padavanonly/immortalwrt-mt798x-6.6' }}"
           BRANCH="${{ inputs.source_branch || 'openwrt-24.10-6.6' }}"
-          PIN="${{ inputs.source_commit || 'c7b9308b' }}"
+          PIN="${{ inputs.source_commit || 'c377f2a9' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
           if [ -n "$PIN" ]; then
             # GitHub 拒绝按任意历史 SHA 拉取（只允许分支/tag 尖端，实测复现
@@ -108,6 +108,10 @@ jobs:
               || { echo "ERROR: $PIN 不在 $BRANCH 近期历史中（上游可能重写过历史），请更新 source_commit 输入"; exit 1; }
             git -C zwrt checkout -q --detach "$PIN"
           fi
+          # c377f2a9 自带的 999999-test-mt798x-admav2-*.patch 是作者实验补丁
+          # （与 hnat/ethernet 修复无关，有编译风险）；其排在补丁序列最后，
+          # 删除不影响其余补丁套用
+          rm -fv zwrt/target/linux/mediatek/patches-6.6/999999-test-*.patch
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
@@ -185,7 +189,7 @@ jobs:
 
       - name: Restore dl cache
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: zwrt/dl
           key: zwrt-dl-q30pro-v2-${{ github.run_id }}
@@ -369,3 +373,12 @@ jobs:
             --prerelease=false \
             release/*.bin || \
           echo "WARN: release creation failed, firmware is still available in artifacts"
+
+      # 只在构建成功后写 dl 缓存：失败/取消的运行不再产生半成品快照，从机制上
+      # 杜绝 go-mod-cache 残缺反复翻车（v2/v3 两次翻车同一病根）
+      - name: Save dl cache (success only)
+        if: ${ success() && (github.event_name != 'workflow_dispatch' || inputs.enable_ccache) }
+        uses: actions/cache/save@v4
+        with:
+          path: zwrt/dl
+          key: zwrt-dl-q30pro-v4-${{ github.run_id }}

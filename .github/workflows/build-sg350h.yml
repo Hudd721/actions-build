@@ -113,14 +113,14 @@ jobs:
 
       - name: Restore dl cache
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: zwrt/dl
           # v3：v2 缓存被污染（残缺的 go-mod-cache 快照，ADG 等依赖的 internal/
           # 子包缺失），升版本号强制重建干净的模块缓存，与 pt1500h10 同款处置
-          key: zwrt-dl-sg350h-v3-${{ github.run_id }}
+          key: zwrt-dl-sg350h-v4-${{ github.run_id }}
           restore-keys: |
-            zwrt-dl-sg350h-v3-
+            zwrt-dl-sg350h-v4-
 
       - name: Add custom feeds / plugins (optional)
         working-directory: zwrt
@@ -288,3 +288,12 @@ jobs:
             --prerelease=false \
             release/* || \
           echo "WARN: release creation failed, firmware is still available in artifacts"
+
+      # 只在构建成功后写 dl 缓存：失败/取消的运行不再产生半成品快照，从机制上
+      # 杜绝 go-mod-cache 残缺反复翻车（v2/v3 两次翻车同一病根）
+      - name: Save dl cache (success only)
+        if: ${ success() && (github.event_name != 'workflow_dispatch' || inputs.enable_ccache) }
+        uses: actions/cache/save@v4
+        with:
+          path: zwrt/dl
+          key: zwrt-dl-sg350h-v4-${{ github.run_id }}
