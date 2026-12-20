@@ -6,36 +6,60 @@
 |---|---|---|---|---|
 | STAR SG350H (ZX279133) | `fxfall/ZWRT@next` | `configs/sg350h.config` | `overlay/sg350h/` | Build SG350H |
 | YouHua PT1500-H10 2.5G (RTL9617C) | `crysister/rtl9617c-immortalwrt@master` | `configs/pt1500h10.config` | `overlay/pt1500h10/` | Build PT1500-H10 |
+| JCG Q30 Pro (MT7981A, 旁路由) | `padavanonly/immortalwrt-mt798x-6.6@openwrt-24.10-6.6` | `configs/q30pro.config` | `overlay/q30pro/` | Build Q30 Pro |
 
-## 目录结构
+## 目录结构（2026-12-20 结构统一版）
 
 ```
 actions-build/
-├── configs/
-│   ├── sg350h.config              # 选包配置（make defconfig 自动补齐依赖）
-│   └── pt1500h10.config
-├── overlay/                       # 开箱即用预配置（rootfs 覆盖层）
+├── .github/workflows/              # 云编译工作流（三台设备各一个）
+│   ├── build-sg350h.yml
+│   ├── build-pt1500h10.yml
+│   └── build-q30pro.yml
+├── configs/                        # 各设备选包配置（唯一配置来源）
+│   ├── sg350h.config
+│   ├── pt1500h10.config
+│   └── q30pro.config
+├── overlay/                        # ★ 文件级定制的唯一入口，按 设备/模块 组织
 │   ├── sg350h/
-│   │   ├── base/                  # LAN 192.168.10.1、dnsmasq 退守 54、清道夫、时区
-│   │   └── adguardhome/           # ADH 服务自启 / 内存上限 / 预置 adguardhome.yaml
-│   └── pt1500h10/
-│       ├── base/                  # LAN 192.168.11.1、option 6、清道夫、时区
-│       └── adguardhome/
-└── .github/workflows/
-    ├── build-sg350h.yml
-    └── build-pt1500h10.yml
+│   │   ├── base/                   #   LAN 192.168.10.1、dnsmasq 退守 54、清道夫、时区
+│   │   ├── adguardhome/            #   ADH 服务自启 / 内存上限 / 预置 adguardhome.yaml
+│   │   └── wireguard/              #   WG 防火墙规则（zone/双向转发/WAN 放行 51820）
+│   ├── pt1500h10/
+│   │   ├── base/                   #   LAN 192.168.11.1、option 6、清道夫、时区
+│   │   ├── adguardhome/
+│   │   └── wireguard/
+│   └── q30pro/
+│       ├── base/                   #   旁路由模式
+│       ├── adguardhome/
+│       └── wireguard/
+├── i18n/                           # po 翻译素材（编译期注入 feeds，非 rootfs 覆盖）
+│   └── luci-app-adguardhome/zh_Hans.po
+└── _workflows-可见备份/             # workflows 的可见镜像（防止 .github 上传遗漏）
 ```
+
+**定制机制约定**（后续增删修补都按这个来）：
+
+- **选包/去包** → 只改 `configs/<机型>.config`
+- **改固件内文件/开机脚本** → 只改 `overlay/<机型>/<模块>/files/...`，改完无需动工作流
+  （模块已在 `overlay_modules` 默认清单里；新增模块才需要把模块名加进 workflow 的默认清单）
+- **lucky / vantage / 内嵌包** → 由 workflow 编译期从上游拉取（版本钉子在 workflow 注释里），
+  仓库里不留副本
+- **ADG 中文翻译** → `i18n/luci-app-adguardhome/zh_Hans.po`（工作流注入，不属于 overlay）
+- **WG 防火墙端口** → `overlay/<机型>/wireguard/files/etc/uci-defaults/99-wireguard-firewall`
+  第 9 行 `WG_PORT=51820`
 
 ## 上传到 GitHub
 
-仓库根目录必须有这 4 项（**缺一不可**，`.github` 是隐藏目录，压缩包/文件管理器里注意别漏）：
+整个仓库目录上传即可（`.github` 是隐藏目录，压缩包/文件管理器里注意别漏）：
 
 ```
 actions-build/  ← 仓库根目录
-├── .github/workflows/build-sg350h.yml
-├── .github/workflows/build-pt1500h10.yml
+├── .github/workflows/  （三个工作流 yml）
 ├── configs/
 ├── overlay/
+├── i18n/
+├── _workflows-可见备份/
 └── README.md
 ```
 
@@ -46,7 +70,8 @@ actions-build/  ← 仓库根目录
 ## 使用
 
 1. **手动触发**：Actions → 选工作流 → Run workflow。可调参数：
-   - `overlay_modules`：要打入固件的配置模块，默认 `base,adguardhome`；不想预置 ADH 就只填 `base`
+   - `overlay_modules`：要打入固件的配置模块，默认 `base,adguardhome,wireguard`；
+     不想预置某层就删掉对应名字（如只填 `base` 则固件不带 ADH 预置和 WG 防火墙规则）
    - `enable_ccache` / `enable_toolchain_cache`：缓存开关
    - `source_repo` / `source_branch`：临时换源码源或分支
 2. **自动触发**：改动了对应 config / overlay / workflow 文件并 push 时自动编译；每周自动跟踪上游的 schedule 已备好（取消注释即启用）
@@ -56,6 +81,9 @@ actions-build/  ← 仓库根目录
 ## 维护
 
 - **加插件**：编辑 `configs/<机型>.config` 加一行 `CONFIG_PACKAGE_xxx=y`
+  - 中文语言包规则：官方/luci.mk 构建的应用，中文包由 `CONFIG_LUCI_LANG_zh_Hans=y` 伞开关
+    自动选中（构建期 defconfig 校验会确认 luci-i18n-base-zh-cn 生效）；**手写 Makefile 的
+    第三方插件必须显式加** `CONFIG_PACKAGE_luci-i18n-<包名>-zh-cn=y`
 - **改 ADG 预置规则/密码**：编辑 `overlay/<机型>/adguardhome/files/etc/adguardhome/adguardhome.yaml`
 - **加新 overlay 模块**：建 `overlay/<机型>/<模块名>/files/...` 目录，触发时把模块名加进 `overlay_modules`
 - **multiwan 插件版本**：pt1500 工作流里固定在 `d237b16`，要更新时改那个 SHA
@@ -89,5 +117,3 @@ kmod 源对它增益有限；SG350H 走 ZWRT 精简固件思路时收益最大�
   请确保密码足够强，或把仓库转 Private / 自行更换哈希
 - 首次编译无缓存约 45~90 分钟，第二次起 ccache 命中后通常 15~25 分钟
 - ccache 缓存上限 4G（GitHub 仓库总缓存配额 10G，LRU 自动回收，满了可到 Actions → Caches 手动清）
-
-> 注：部分内容可能由AI生成
