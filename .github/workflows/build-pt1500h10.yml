@@ -322,7 +322,14 @@ jobs:
           curl -fsSL --retry 3 --retry-delay 5 -o /tmp/adg.tar.gz "$URL" \
             || curl -fsSL --retry 3 -o /tmp/adg.tar.gz \
                "https://github.com/AdguardTeam/AdGuardHome/releases/latest/download/AdGuardHome_linux_arm64.tar.gz"
-          tar -xzOf /tmp/adg.tar.gz AdGuardHome/AdGuardHome > src/files/usr/bin/AdGuardHome
+          # 官方包成员名带 "./" 前缀（字面匹配陷阱，2026-12-21 复现：
+          # "AdGuardHome/AdGuardHome: Not found in archive"）。解包后 find
+          # 定位二进制，对任何目录结构变化免疫。
+          rm -rf /tmp/adg-extract && mkdir -p /tmp/adg-extract
+          tar -xzf /tmp/adg.tar.gz -C /tmp/adg-extract
+          ADGBIN="$(find /tmp/adg-extract -type f -name AdGuardHome | head -1)"
+          [ -n "$ADGBIN" ] || { echo "ERROR: 包内未找到 AdGuardHome 二进制"; exit 1; }
+          cp "$ADGBIN" src/files/usr/bin/AdGuardHome
           chmod +x src/files/usr/bin/AdGuardHome
           file src/files/usr/bin/AdGuardHome | grep -q "ELF 64-bit.*ARM aarch64" \
             || { echo "ERROR: 预编译二进制校验失败（非 aarch64 ELF）"; exit 1; }
