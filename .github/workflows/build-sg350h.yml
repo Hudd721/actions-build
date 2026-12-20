@@ -22,7 +22,7 @@ on:
       overlay_modules:
         description: "要打包进固件的 overlay 配置模块（逗号分隔，见 overlay/sg350h/ 目录）"
         required: true
-        default: "base,adguardhome"
+        default: "base,adguardhome,wireguard"
       all_kmods:
         description: "同时编译全部 kmod 并打包（自建 kmod 软件源用，编译时间显著增加）"
         type: boolean
@@ -202,7 +202,7 @@ jobs:
       # =========================================================
       - name: Apply overlay (runtime customization)
         env:
-          OVERLAY_MODULES: ${{ inputs.overlay_modules || 'base,adguardhome' }}
+          OVERLAY_MODULES: ${{ inputs.overlay_modules || 'base,adguardhome,wireguard' }}
         run: |
           IFS=',' read -ra MODS <<< "${OVERLAY_MODULES}"
           for m in "${MODS[@]}"; do
@@ -288,4 +288,3 @@ jobs:
             --prerelease=false \
             release/* || \
           echo "WARN: release creation failed, firmware is still available in artifacts"
-# 注：部分内容可能由AI生成
