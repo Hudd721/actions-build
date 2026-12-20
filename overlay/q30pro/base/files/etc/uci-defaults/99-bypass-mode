@@ -1,0 +1,39 @@
+#!/bin/sh
+# =========================================================
+# Q30 Pro 旁路由出厂预设（首启执行一次）
+#   1. LAN 固定 192.168.2.99 / 255.255.254.0（/23 大掩码）
+#   2. 网关与本机 DNS 指向主路由（默认 192.168.2.1，按实际环境改）
+#   3. WAN 口闲置：删除 wan/wan6 接口，避免误插 WAN 造成双网关
+#   4. 关闭 DHCPv4 与 odhcpd（旁路由不分配地址、不发 RA）
+#   5. dnsmasq 53 → 54，AdGuardHome 接管 53（配合 adguardhome 模块）
+#   6. 中文时区
+# 注意：主路由 DHCP 下发的 DNS 建议改成 192.168.2.99，
+# 这样全屋流量都会经过本机的 AdGuardHome 过滤。
+# =========================================================
+
+# LAN 旁路由地址（/23：255.255.254.0，覆盖 192.168.2.0 - 192.168.3.255）
+uci -q set network.lan.ipaddr='192.168.2.99'
+uci -q set network.lan.netmask='255.255.254.0'
+uci -q set network.lan.gateway='192.168.2.1'
+uci -q add_list network.lan.dns='192.168.2.1'
+uci -q commit network
+
+# WAN 口闲置：删除 wan/wan6 接口（防火墙 wan 区保留，无设备引用，无害）
+uci -q delete network.wan
+uci -q delete network.wan6
+uci -q commit network
+
+# 关闭 DHCPv4（旁路由不做地址分配）
+uci -q set dhcp.lan.ignore='1'
+uci -q commit dhcp
+# 关闭 RA/DHCPv6（避免与主路由 IPv6 冲突）
+/etc/init.d/odhcpd disable 2>/dev/null
+
+# dnsmasq 让出 53 端口给 AdGuardHome，自己退守 54（本机系统解析仍走 dnsmasq）
+uci -q set dhcp.@dnsmasq[0].port='54'
+uci -q commit dhcp
+
+# 中文时区
+uci -q set system.@system[0].zonename='Asia/Shanghai'
+uci -q set system.@system[0].timezone='CST-8'
+uci -q commit system

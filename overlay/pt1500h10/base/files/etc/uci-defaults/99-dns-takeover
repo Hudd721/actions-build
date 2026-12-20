@@ -1,0 +1,42 @@
+#!/bin/sh
+# =========================================================
+# PT1500-H10 基础出厂预设（首启执行一次）
+#   1. LAN 出厂 192.168.11.1/24，DHCP 池 192.168.11.11 起、上限 90
+#   2. dnsmasq 53 → 54，让位给 AdGuardHome（配合 adguardhome overlay 模块）
+#      关键：dnsmasq 端口≠53 时不再自动下发 DHCP option 6（DNS 服务器），
+#      必须显式指定 6,192.168.11.1（= AdGuardHome 监听地址），否则 LAN v4
+#      客户端拿不到 DNS 服务器（Windows 只剩主 DNS 后缀 lan，ADH 后台
+#      看不到 v4 客户端记录）。
+#   3. 非法 DHCP 主机名清道夫
+#   4. 中文时区
+# =========================================================
+
+# LAN 出厂预设（uci start 是相对网段基址的偏移：start=11 → 首个租约 192.168.11.11）
+uci -q set network.lan.ipaddr='192.168.11.1'
+uci -q set network.lan.netmask='255.255.255.0'
+uci -q set dhcp.lan.start='11'
+uci -q set dhcp.lan.limit='90'
+uci -q commit network
+
+# dnsmasq 让出 53 端口给 AdGuardHome，自己退守 54（继续负责 DHCP 和本地域名）
+uci -q set dhcp.@dnsmasq[0].port='54'
+# 显式下发 DHCP option 6，让 v4 客户端直达 AdGuardHome
+uci -q add_list dhcp.lan.dhcp_option='6,192.168.11.1'
+uci -q commit dhcp
+
+# 清道夫：dnsmasq 遇到非法主机名（中文/空格/点号等）会拒绝启动整个服务，
+# 导致 DHCP 全挂（crash loop）。首启时把静态租约里的非法主机名删掉，
+# 只保留 MAC→IP 绑定。
+for s in $(uci show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.]*\)=host$/\1/p'); do
+  nm="$(uci -q get dhcp.$s.name)"
+  if [ -n "$nm" ] && ! printf '%s' "$nm" | grep -qE '^[A-Za-z0-9_-]+$'; then
+    logger -t uci-defaults "removed invalid DHCP host name in section $s: $nm"
+    uci -q delete dhcp.$s.name
+  fi
+done
+uci -q commit dhcp
+
+# 中文时区
+uci -q set system.@system[0].zonename='Asia/Shanghai'
+uci -q set system.@system[0].timezone='CST-8'
+uci -q commit system
