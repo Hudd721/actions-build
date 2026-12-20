@@ -12,7 +12,7 @@ on:
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-20 晚前移到 83001fb0（12-19：Wi-Fi 上传修复的 ACE 一致性拆分 + otp/gphy 容错 + packages feed 前移；本机无 WiFi，rtw89 补丁不影响；源码特色功能一律按源码默认，不在 config 干预"
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-20 晚前移到 83001fb0（12-19：Wi-Fi 上传修复的 ACE 一致性拆分 + otp/gphy 容错 + packages feed 前移；本机无 WiFi，rtw89 补丁不影响；源码特色功能一律按源码默认，不在 config 干预）"
         required: false
         default: "83001fb0"
       config_file:
@@ -101,22 +101,22 @@ jobs:
           REPO="${{ inputs.source_repo || 'crysister/rtl9617c-immortalwrt' }}"
           BRANCH="${{ inputs.source_branch || 'master' }}"
           PIN="${{ inputs.source_commit || '83001fb0' }}"
-          git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
+          git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" src
           if [ -n "$PIN" ]; then
             # GitHub 拒绝按任意历史 SHA 拉取（只允许分支/tag 尖端，实测复现
             # "couldn't find remote ref"），改用自适应加深：向历史回溯直到 PIN 可达
             echo "钉住源码到 commit: $PIN（浅历史自适应加深）"
             DEPTH=8
             for _ in 1 2 3 4 5 6; do
-              git -C zwrt cat-file -e "$PIN^{commit}" 2>/dev/null && break
-              git -C zwrt fetch -q --deepen=$DEPTH origin "$BRANCH" || true
+              git -C src cat-file -e "$PIN^{commit}" 2>/dev/null && break
+              git -C src fetch -q --deepen=$DEPTH origin "$BRANCH" || true
               DEPTH=$((DEPTH * 2))
             done
-            git -C zwrt cat-file -e "$PIN^{commit}" 2>/dev/null \
+            git -C src cat-file -e "$PIN^{commit}" 2>/dev/null \
               || { echo "ERROR: $PIN 不在 $BRANCH 近期历史中（上游可能重写过历史），请更新 source_commit 输入"; exit 1; }
-            git -C zwrt checkout -q --detach "$PIN"
+            git -C src checkout -q --detach "$PIN"
           fi
-          SHA=$(git -C zwrt rev-parse --short HEAD)
+          SHA=$(git -C src rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           echo "repo=${REPO}@${BRANCH}" >> "$GITHUB_OUTPUT"
@@ -132,7 +132,7 @@ jobs:
       - name: Compute toolchain fingerprint
         id: tc
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_toolchain_cache }}
-        working-directory: zwrt
+        working-directory: src
         run: |
           FP="$(
             {
@@ -155,10 +155,10 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: |
-            zwrt/staging_dir/host
-            zwrt/staging_dir/toolchain-*
-            zwrt/build_dir/toolchain-*
-            zwrt/build_dir/host
+            src/staging_dir/host
+            src/staging_dir/toolchain-*
+            src/build_dir/toolchain-*
+            src/build_dir/host
           key: pt1500-toolchain-v1-${{ steps.tc.outputs.fingerprint }}
           # 刻意不配 restore-keys 前缀兜底：指纹不同 = 工具链确实变了，
           # 复用旧戳记会导致产物错乱，宁可全量重编。
@@ -168,7 +168,7 @@ jobs:
       #   普通文件 → 现在；戳记 → 未来（now+6h），掐断 prepared 链条。
       - name: Fix cache timestamps
         if: steps.tc_cache.outputs.cache-matched-key != ''
-        working-directory: zwrt
+        working-directory: src
         run: |
           DIRS="staging_dir/host build_dir/host"
           for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
@@ -197,7 +197,7 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
         uses: actions/cache@v4
         with:
-          path: zwrt/.ccache
+          path: src/.ccache
           key: zwrt-ccache-pt1500h10-${{ hashFiles('configs/pt1500h10.config') }}-${{ github.run_id }}
           restore-keys: |
             zwrt-ccache-pt1500h10-${{ hashFiles('configs/pt1500h10.config') }}-
@@ -207,7 +207,7 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
         uses: actions/cache/restore@v4
         with:
-          path: zwrt/dl
+          path: src/dl
           # v3：v2 缓存被 12-19/20 两次失败构建污染（ADG 1.0.2 新依赖在 go-mod-cache
           # 里解压残缺，internal 包缺失），升版本号强制重建干净的模块缓存
           key: zwrt-dl-pt1500h10-v4-${{ github.run_id }}
@@ -215,7 +215,7 @@ jobs:
             zwrt-dl-pt1500h10-v4-
 
       - name: Update & install feeds
-        working-directory: zwrt
+        working-directory: src
         run: |
           # 内嵌 Vantage 主题（configs/pt1500h10.config：luci-theme-argon → vantage）
           # 注：GitHub 拒绝按历史 SHA 拉取，下面 checkout 仅在 SHA==tip 时生效；
@@ -260,14 +260,14 @@ jobs:
           ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
           ALL_KMODS: ${{ inputs.all_kmods || false }}
         run: |
-          cp "${CONFIG_FILE}" zwrt/.config
+          cp "${CONFIG_FILE}" src/.config
           if [ "${ENABLE_CCACHE}" = "true" ]; then
-            printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> zwrt/.config
+            printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> src/.config
           fi
           if [ "${ALL_KMODS}" = "true" ]; then
-            echo "CONFIG_ALL_KMODS=y" >> zwrt/.config
+            echo "CONFIG_ALL_KMODS=y" >> src/.config
           fi
-          cd zwrt
+          cd src
           make defconfig
           echo "=== 关键配置校验 ==="
           grep -q "^CONFIG_TARGET_rtl9617c_generic_DEVICE_youhua_pt1500_h10_2p5g=y" .config || { echo "MISSING: device profile"; exit 1; }
@@ -287,11 +287,10 @@ jobs:
           grep -q "^CONFIG_PACKAGE_luci-app-rtp2httpd=y" .config || { echo "MISSING: luci-app-rtp2httpd (rtp2httpd面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_wireguard-tools=y" .config || { echo "MISSING: wireguard-tools"; exit 1; }
           grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config || { echo "MISSING: kmod-wireguard"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_adguardhome=y" .config || { echo "MISSING: adguardhome"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-adguardhome=y" .config || { echo "MISSING: luci-app-adguardhome"; exit 1; }
-          echo "[OK] 机型 + LuCI 中文 + RTL9617C 面板 + WireGuard + AdGuard Home 全部生效"
+          grep -q "^# CONFIG_PACKAGE_adguardhome is not set" .config || { echo "MISSING: adguardhome 应禁用（Plan B 预编译二进制注入）"; exit 1; }
+          echo "[OK] 机型 + LuCI 中文 + RTL9617C 面板 + WireGuard + ADG 预编译版 配置校验通过"
 
-      # overlay 配置注入：overlay/pt1500h10/<模块>/files/ → zwrt/files/
+      # overlay 配置注入：overlay/pt1500h10/<模块>/files/ → src/files/
       - name: Apply overlay (runtime customization)
         env:
           OVERLAY_MODULES: ${{ inputs.overlay_modules || 'base,adguardhome,wireguard' }}
@@ -301,26 +300,63 @@ jobs:
             m="$(echo "$m" | xargs)"
             src="$GITHUB_WORKSPACE/overlay/${DEVICE}/$m/files"
             if [ -d "$src" ]; then
-              mkdir -p zwrt/files
-              cp -a "$src/." zwrt/files/
+              mkdir -p src/files
+              cp -a "$src/." src/files/
               echo "[overlay] 已应用模块: $m"
             else
               echo "[overlay] 跳过不存在的模块: $m ($src 不存在)"
             fi
           done
-          chmod +x zwrt/files/etc/uci-defaults/* 2>/dev/null || true
+          chmod +x src/files/etc/uci-defaults/* 2>/dev/null || true
           echo "=== 最终 overlay 文件清单 ==="
-          find zwrt/files -type f 2>/dev/null | sort
+          find src/files -type f 2>/dev/null | sort
+
+      # Plan B：AdGuardHome 用官方预编译二进制，彻底绕开 Go 模块缓存
+      # （go-mod-cache 三次残缺解压：internal 包丢失 → "no required module
+      #  provides package"，2026-12-19/21 两次翻车同一病根）。
+      # 二进制注入 files/，随镜像打包；init 为独立 procd 脚本（GOMEMLIMIT=128MiB）。
+      - name: Inject prebuilt AdGuardHome (official binary, no Go build)
+        run: |
+          mkdir -p src/files/usr/bin src/files/etc/init.d
+          URL="https://github.com/AdguardTeam/AdGuardHome/releases/download/v1.0.2/AdGuardHome_linux_arm64.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 5 -o /tmp/adg.tar.gz "$URL" \
+            || curl -fsSL --retry 3 -o /tmp/adg.tar.gz \
+               "https://github.com/AdguardTeam/AdGuardHome/releases/latest/download/AdGuardHome_linux_arm64.tar.gz"
+          tar -xzOf /tmp/adg.tar.gz AdGuardHome/AdGuardHome > src/files/usr/bin/AdGuardHome
+          chmod +x src/files/usr/bin/AdGuardHome
+          file src/files/usr/bin/AdGuardHome | grep -q "ELF 64-bit.*ARM aarch64" \
+            || { echo "ERROR: 预编译二进制校验失败（非 aarch64 ELF）"; exit 1; }
+          # 生成 procd init 脚本（echo 行式，避免 heredoc 缩进陷阱）
+          I='src/files/etc/init.d/adguardhome'
+          echo '#!/bin/sh /etc/rc.common' > "$I"
+          echo '# AdGuardHome 官方预编译二进制（Plan B，替代 packages feed 源码编译版）' >> "$I"
+          echo '# 配置: /etc/adguardhome/adguardhome.yaml（overlay 预置）' >> "$I"
+          echo '# 内存软上限 128MiB（GOMEMLIMIT）：512MB RAM 机型上防止 Go 堆' >> "$I"
+          echo '# 无上限增长触发 OOM 误杀 dnsmasq（DHCP 随之消失）' >> "$I"
+          echo 'START=99' >> "$I"
+          echo 'USE_PROCD=1' >> "$I"
+          echo 'start_service() {' >> "$I"
+          echo '    procd_open_instance' >> "$I"
+          echo '    procd_set_param command /usr/bin/AdGuardHome --no-check-update -w /etc/adguardhome/work -c /etc/adguardhome/adguardhome.yaml' >> "$I"
+          echo '    procd_set_param env GOMEMLIMIT=134217728' >> "$I"
+          echo '    procd_set_param respawn' >> "$I"
+          echo '    procd_set_param stdout 1' >> "$I"
+          echo '    procd_set_param stderr 1' >> "$I"
+          echo '    procd_close_instance' >> "$I"
+          echo '}' >> "$I"
+          chmod +x "$I"
+          ls -lh src/files/usr/bin/AdGuardHome
+          echo "[OK] AdGuardHome 官方预编译二进制已注入 files/"
 
       - name: Download all sources
-        working-directory: zwrt
+        working-directory: src
         run: |
           make download -j$(nproc) || make download -j1 V=s
           find dl -size -1024c -exec rm -f {} \; 2>/dev/null || true
           df -h /
 
       - name: Build firmware
-        working-directory: zwrt
+        working-directory: src
         env:
           ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
         run: |
@@ -339,7 +375,7 @@ jobs:
       - name: Check toolchain stamp
         id: tcok
         if: always()
-        working-directory: zwrt
+        working-directory: src
         run: |
           if ls staging_dir/toolchain-*/stamp/.gcc_final_installed >/dev/null 2>&1; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
@@ -359,22 +395,22 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: |
-            zwrt/staging_dir/host
-            zwrt/staging_dir/toolchain-*
-            zwrt/build_dir/toolchain-*
-            zwrt/build_dir/host
+            src/staging_dir/host
+            src/staging_dir/toolchain-*
+            src/build_dir/toolchain-*
+            src/build_dir/host
           key: pt1500-toolchain-v1-${{ steps.tc.outputs.fingerprint }}
 
       - name: List firmware output
         run: |
           echo "=== bin/targets/rtl9617c/generic/ ==="
-          ls -lh zwrt/bin/targets/rtl9617c/generic/
+          ls -lh src/bin/targets/rtl9617c/generic/
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
           name: immortalwrt-youhua_pt1500_h10_2p5g-${{ steps.src.outputs.sha }}
-          path: zwrt/bin/targets/rtl9617c/generic/
+          path: src/bin/targets/rtl9617c/generic/
           if-no-files-found: error
           retention-days: 30
 
@@ -383,9 +419,9 @@ jobs:
           ALL_KMODS: ${{ inputs.all_kmods || false }}
         run: |
           mkdir -p release
-          find zwrt/bin/targets/rtl9617c/generic -maxdepth 1 -type f -exec cp -v {} release/ \;
-          if [ "${ALL_KMODS}" = "true" ] && [ -d zwrt/bin/targets/rtl9617c/generic/packages ]; then
-            tar -C zwrt/bin/targets/rtl9617c/generic -cf - packages | zstd -T0 -9 -o release/pt1500h10-kmods-packages.tar.zst
+          find src/bin/targets/rtl9617c/generic -maxdepth 1 -type f -exec cp -v {} release/ \;
+          if [ "${ALL_KMODS}" = "true" ] && [ -d src/bin/targets/rtl9617c/generic/packages ]; then
+            tar -C src/bin/targets/rtl9617c/generic -cf - packages | zstd -T0 -9 -o release/pt1500h10-kmods-packages.tar.zst
           fi
           ls -lh release/
 
@@ -406,7 +442,7 @@ jobs:
           - RTL9617C 特色: PON 管理面板 / QoS v2 / PE 卸载引擎 / FXS 电话口 / IPTV v2 / 多WAN
           - 网络: BBR + CAKE, PPPoE/IPv6 协议页, tproxy/tun 内核模块, 常用诊断工具
           - 插件: WireGuard + AdGuard Home (预配置接管 53 端口, dnsmasq 退守 54)
-          - AdGuardHome: admin / 配置已预置 /etc/adguardhome/adguardhome.yaml, 管理页 :3000, 内存上限 128MiB
+          - AdGuardHome: 官方预编译二进制 v1.0.2 (Plan B, 不编译 Go), admin, 管理页 :3000, 内存软上限 128MiB
           - 时区: Asia/Shanghai
           - 产物: sysupgrade.itb (正式刷机) / recovery.itb (恢复引导)" \
             --prerelease=false \
@@ -419,5 +455,5 @@ jobs:
         if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.enable_ccache) }}
         uses: actions/cache/save@v4
         with:
-          path: zwrt/dl
+          path: src/dl
           key: zwrt-dl-pt1500h10-v4-${{ github.run_id }}
