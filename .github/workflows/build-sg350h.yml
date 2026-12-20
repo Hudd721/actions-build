@@ -116,9 +116,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: zwrt/dl
-          key: zwrt-dl-sg350h-v2-${{ github.run_id }}
+          # v3：v2 缓存被污染（残缺的 go-mod-cache 快照，ADG 等依赖的 internal/
+          # 子包缺失），升版本号强制重建干净的模块缓存，与 pt1500h10 同款处置
+          key: zwrt-dl-sg350h-v3-${{ github.run_id }}
           restore-keys: |
-            zwrt-dl-sg350h-v2-
+            zwrt-dl-sg350h-v3-
 
       - name: Add custom feeds / plugins (optional)
         working-directory: zwrt
@@ -126,6 +128,30 @@ jobs:
           # EasyMesh R2（prplMesh 6.2.0 + 盲插自动接管脚本）：fxfall 2026-12-18 新发布的
           # 实验 feed。不想用的话删掉这一行 + configs/sg350h.config 里的 prplmesh 两行即可
           echo "src-git zmesh https://github.com/fxfall/zmesh-prplmesh.git" >> feeds.conf.default
+
+          # 内嵌 Vantage 主题（configs/sg350h.config 4.4）：从源码仓库拷入 package/
+          # 注：GitHub 拒绝按历史 SHA 拉取，下面 checkout 仅在 SHA==tip 时生效；
+          #     上游前进后如需钉旧版，把 clone 换成带 --unshallow 的方式
+          git clone -q --depth=1 https://github.com/anothaDev/luci-theme-vantage.git /tmp/vantage-src
+          (cd /tmp/vantage-src && git checkout -q f2162350bb) \
+            || echo "[warn] vantage 已前进到 $(git -C /tmp/vantage-src rev-parse --short HEAD)，编译沿用最新"
+          rm -rf package/luci-theme-vantage && mkdir -p package/luci-theme-vantage
+          cp -a /tmp/vantage-src/luci-theme-vantage/. package/luci-theme-vantage/
+
+          # 内嵌 Lucky（configs/sg350h.config 4.3）：luci-app-lucky（界面）+
+          # lucky（守护进程，wget 官方预编译二进制，无 Go 编译环节）
+          git clone -q --depth=1 https://github.com/sirpdboy/luci-app-lucky.git /tmp/lucky-src
+          (cd /tmp/lucky-src && git checkout -q 31f068051d) \
+            || echo "[warn] lucky 已前进到 $(git -C /tmp/lucky-src rev-parse --short HEAD)，编译沿用最新"
+          rm -rf package/luci-app-lucky package/lucky
+          cp -a /tmp/lucky-src/luci-app-lucky /tmp/lucky-src/lucky package/
+          # Lucky 守护进程升级到 v3.8.1（2026-12-20 查证：GitHub 上游只有 v3.5.0，
+          # 作者镜像 release.66666.host 首发 3.8.1，文件命名与 Makefile 模板一致，
+          # 故改版本号 + 下载源两处即可；回退：删除本 sed 块即回到 2.27.2）
+          sed -i \
+            -e 's|PKG_VERSION:=2\.27\.2|PKG_VERSION:=3.8.1|' \
+            -e 's|https://github.com/gdy666/lucky/releases/download/v$(PKG_VERSION)/|https://release.66666.host/v$(PKG_VERSION)/$(PKG_VERSION)_lucky/|' \
+            package/lucky/Makefile
 
       - name: Update & install feeds
         working-directory: zwrt

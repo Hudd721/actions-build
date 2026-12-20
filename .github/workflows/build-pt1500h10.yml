@@ -217,6 +217,32 @@ jobs:
       - name: Update & install feeds
         working-directory: zwrt
         run: |
+          # 内嵌 Vantage 主题（configs/pt1500h10.config：luci-theme-argon → vantage）
+          # 注：GitHub 拒绝按历史 SHA 拉取，下面 checkout 仅在 SHA==tip 时生效；
+          #     上游前进后如需钉旧版，把 clone 换成带 --unshallow 的方式
+          git clone -q --depth=1 https://github.com/anothaDev/luci-theme-vantage.git /tmp/vantage-src
+          (cd /tmp/vantage-src && git checkout -q f2162350bb) \
+            || echo "[warn] vantage 已前进到 $(git -C /tmp/vantage-src rev-parse --short HEAD)，编译沿用最新"
+          rm -rf package/luci-theme-vantage && mkdir -p package/luci-theme-vantage
+          cp -a /tmp/vantage-src/luci-theme-vantage/. package/luci-theme-vantage/
+
+          # 内嵌 Lucky（configs/pt1500h10.config 3.1）：luci-app-lucky（界面）+
+          # lucky（守护进程，wget 预编译二进制，无 Go 编译环节）
+          git clone -q --depth=1 https://github.com/sirpdboy/luci-app-lucky.git /tmp/lucky-src
+          (cd /tmp/lucky-src && git checkout -q 31f068051d) \
+            || echo "[warn] lucky 已前进到 $(git -C /tmp/lucky-src rev-parse --short HEAD)，编译沿用最新"
+          rm -rf package/luci-app-lucky package/lucky
+          cp -a /tmp/lucky-src/luci-app-lucky /tmp/lucky-src/lucky package/
+          # Lucky 守护进程升级到 v3.8.1（2026-12-20 查证：GitHub 上游只有 v3.5.0，
+          # 作者镜像 release.66666.host 首发 3.8.1，文件命名与 Makefile 模板一致，
+          # 故改版本号 + 下载源两处即可；回退：删除本 sed 块即回到 2.27.2）
+          sed -i \
+            -e 's|PKG_VERSION:=2\.27\.2|PKG_VERSION:=3.8.1|' \
+            -e 's|https://github.com/gdy666/lucky/releases/download/v$(PKG_VERSION)/|https://release.66666.host/v$(PKG_VERSION)/$(PKG_VERSION)_lucky/|' \
+            package/lucky/Makefile
+          # 内嵌 WireGuard 防火墙规则包（configs/pt1500h10.config 3.2）：
+          # 首次启动（含不保留配置升级）自动写入 WG zone/双向转发/WAN 放行规则
+          cp -a "$GITHUB_WORKSPACE/packages/wg-firewall-hudd" package/
           ./scripts/feeds update -a
           if [ -f feeds/rtl9617c/.gitmodules ]; then
             (cd feeds/rtl9617c && git submodule update --init --recursive)
