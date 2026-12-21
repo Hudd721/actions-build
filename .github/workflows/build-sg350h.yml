@@ -180,7 +180,8 @@ jobs:
           grep -q "^CONFIG_PACKAGE_prplmesh=y" .config || { echo "WARN: prplmesh (EasyMesh) not selected — 检查 zmesh feed 是否正常"; }
           grep -q "^CONFIG_PACKAGE_prplmesh-helper=y" .config || { echo "WARN: prplmesh-helper not selected"; }
           grep -q "^CONFIG_PACKAGE_etherwake=y" .config || { echo "MISSING: etherwake (WOL)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-wakeonlan=y" .config || { echo "MISSING: luci-app-wakeonlan (WOL 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-wol=y" .config || { echo "MISSING: luci-app-wol (WOL 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-i18n-wol-zh-cn=y" .config || { echo "MISSING: luci-i18n-wol-zh-cn (WOL 中文包伞开关未生效)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-samba4=y" .config || { echo "MISSING: luci-app-samba4 (Samba4)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_samba4-server=y" .config || { echo "MISSING: samba4-server"; exit 1; }
           echo "[OK] star_sg350h 配置校验通过"
@@ -307,7 +308,7 @@ jobs:
           - 配置: /etc/adguardhome/adguardhome.yaml 已预置, work_dir 持久化, 内存上限 128MiB
           - OTA: LuCI 固件升级插件目标仓库改为 Hudd721/actions-build 即可在线升级
           - DDNS-Go: 官方预编译二进制 v6.18.3 (Plan B, 不编译 Go), 管理页 :9876, 配置 /etc/ddns-go/
-          - WOL: LuCI 系统→Wake on LAN (etherwake)
+          - WOL: LuCI Wake-on-LAN 面板 (luci-app-wol + etherwake, 中文包已启用)
           - Samba4: USB 存储共享 (ext4/vfat/exfat/ntfs3 kmod), LuCI 服务→网络共享
           - 产物: squashfs-sysupgrade.bin / initramfs.itb" \
             --prerelease=false \

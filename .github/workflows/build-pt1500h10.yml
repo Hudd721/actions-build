@@ -275,7 +275,8 @@ jobs:
           grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config || { echo "MISSING: kmod-wireguard"; exit 1; }
           grep -q "^# CONFIG_PACKAGE_adguardhome is not set" .config || { echo "MISSING: adguardhome 应禁用（Plan B 预编译二进制注入）"; exit 1; }
           grep -q "^CONFIG_PACKAGE_etherwake=y" .config || { echo "MISSING: etherwake (WOL)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-wakeonlan=y" .config || { echo "MISSING: luci-app-wakeonlan (WOL 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-wol=y" .config || { echo "MISSING: luci-app-wol (WOL 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-i18n-wol-zh-cn=y" .config || { echo "MISSING: luci-i18n-wol-zh-cn (WOL 中文包伞开关未生效)"; exit 1; }
           echo "[OK] 机型 + LuCI 中文 + RTL9617C 面板 + WireGuard + ADG/ddns-go 预编译版 + WOL 配置校验通过"
 
       # overlay 配置注入：overlay/pt1500h10/<模块>/files/ → src/files/
@@ -471,7 +472,7 @@ jobs:
           - 插件: WireGuard + AdGuard Home (预配置接管 53 端口, dnsmasq 退守 54) + DDNS-Go + WOL
           - AdGuardHome: 官方预编译二进制 v1.0.2 (Plan B, 不编译 Go), admin, 管理页 :3000, 内存软上限 128MiB
           - DDNS-Go: 官方预编译二进制 v6.18.3 (Plan B), 管理页 :9876, 配置 /etc/ddns-go/
-          - WOL: LuCI 系统→Wake on LAN (etherwake)
+          - WOL: LuCI Wake-on-LAN 面板 (luci-app-wol + etherwake, 中文包已启用)
           - 时区: Asia/Shanghai
           - 产物: sysupgrade.itb (正式刷机) / recovery.itb (恢复引导)" \
             --prerelease=false \
