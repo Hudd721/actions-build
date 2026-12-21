@@ -138,20 +138,6 @@ jobs:
           rm -rf package/luci-theme-vantage && mkdir -p package/luci-theme-vantage
           cp -a /tmp/vantage-src/luci-theme-vantage/. package/luci-theme-vantage/
 
-          # 内嵌 Lucky（configs/sg350h.config 4.3）：luci-app-lucky（界面）+
-          # lucky（守护进程，wget 官方预编译二进制，无 Go 编译环节）
-          git clone -q --depth=1 https://github.com/sirpdboy/luci-app-lucky.git /tmp/lucky-src
-          (cd /tmp/lucky-src && git checkout -q 31f068051d) \
-            || echo "[warn] lucky 已前进到 $(git -C /tmp/lucky-src rev-parse --short HEAD)，编译沿用最新"
-          rm -rf package/luci-app-lucky package/lucky
-          cp -a /tmp/lucky-src/luci-app-lucky /tmp/lucky-src/lucky package/
-          # Lucky 守护进程升级到 v3.8.1（2026-12-20 查证：GitHub 上游只有 v3.5.0，
-          # 作者镜像 release.66666.host 首发 3.8.1，文件命名与 Makefile 模板一致，
-          # 故改版本号 + 下载源两处即可；回退：删除本 sed 块即回到 2.27.2）
-          sed -i \
-            -e 's|PKG_VERSION:=2\.27\.2|PKG_VERSION:=3.8.1|' \
-            -e 's|https://github.com/gdy666/lucky/releases/download/v$(PKG_VERSION)/|https://release.66666.host/v$(PKG_VERSION)/$(PKG_VERSION)_lucky/|' \
-            package/lucky/Makefile
 
       - name: Update & install feeds
         working-directory: zwrt
@@ -193,6 +179,10 @@ jobs:
           grep -q "^CONFIG_PACKAGE_luci-app-fwupdate=y" .config || { echo "WARN: luci-app-fwupdate not selected (OTA 不可用)"; }
           grep -q "^CONFIG_PACKAGE_prplmesh=y" .config || { echo "WARN: prplmesh (EasyMesh) not selected — 检查 zmesh feed 是否正常"; }
           grep -q "^CONFIG_PACKAGE_prplmesh-helper=y" .config || { echo "WARN: prplmesh-helper not selected"; }
+          grep -q "^CONFIG_PACKAGE_etherwake=y" .config || { echo "MISSING: etherwake (WOL)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-wakeonlan=y" .config || { echo "MISSING: luci-app-wakeonlan (WOL 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-samba4=y" .config || { echo "MISSING: luci-app-samba4 (Samba4)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_samba4-server=y" .config || { echo "MISSING: samba4-server"; exit 1; }
           echo "[OK] star_sg350h 配置校验通过"
 
       # =========================================================
@@ -219,6 +209,38 @@ jobs:
           chmod +x zwrt/files/etc/uci-defaults/* 2>/dev/null || true
           echo "=== 最终 overlay 文件清单 ==="
           find zwrt/files -type f 2>/dev/null | sort
+
+      # DDNS-Go Plan B：官方预编译二进制（v6.18.3，2026-12-21 查证资产存在），
+      # 管理 Web 在 :9876，首次启动浏览器进入设置；配置持久化 /etc/ddns-go/
+      - name: Inject prebuilt ddns-go (official binary, no Go build)
+        run: |
+          mkdir -p zwrt/files/usr/bin zwrt/files/etc/init.d
+          curl -fsSL --retry 3 --retry-delay 5 -o /tmp/ddnsgo.tar.gz \
+            "https://github.com/jeessy2/ddns-go/releases/download/v6.18.3/ddns-go_6.18.3_linux_arm64.tar.gz"
+          rm -rf /tmp/ddnsgo-extract && mkdir -p /tmp/ddnsgo-extract
+          tar -xzf /tmp/ddnsgo.tar.gz -C /tmp/ddnsgo-extract
+          DDNSBIN="$(find /tmp/ddnsgo-extract -type f -name ddns-go | head -1)"
+          [ -n "$DDNSBIN" ] || { echo "ERROR: 包内未找到 ddns-go 二进制"; exit 1; }
+          cp "$DDNSBIN" zwrt/files/usr/bin/ddns-go
+          chmod +x zwrt/files/usr/bin/ddns-go
+          file zwrt/files/usr/bin/ddns-go | grep -q "ELF 64-bit.*ARM aarch64" \
+            || { echo "ERROR: 预编译二进制校验失败（非 aarch64 ELF）"; exit 1; }
+          I='zwrt/files/etc/init.d/ddns-go'
+          echo '#!/bin/sh /etc/rc.common' > "$I"
+          echo '# ddns-go 官方预编译二进制（Plan B），管理页 http://<ip>:9876' >> "$I"
+          echo 'START=98' >> "$I"
+          echo 'USE_PROCD=1' >> "$I"
+          echo 'start_service() {' >> "$I"
+          echo '    procd_open_instance' >> "$I"
+          echo '    procd_set_param command /usr/bin/ddns-go -l :9876 -f 300 -c /etc/ddns-go/ddns-go.yaml' >> "$I"
+          echo '    procd_set_param respawn' >> "$I"
+          echo '    procd_set_param stdout 1' >> "$I"
+          echo '    procd_set_param stderr 1' >> "$I"
+          echo '    procd_close_instance' >> "$I"
+          echo '}' >> "$I"
+          chmod +x "$I"
+          ls -lh zwrt/files/usr/bin/ddns-go
+          echo "[OK] ddns-go 官方预编译二进制已注入 files/"
 
       - name: Download all sources
         working-directory: zwrt
@@ -284,6 +306,9 @@ jobs:
           - DNS: AdGuard Home 接管 53 端口 (dnsmasq 退守 54), 管理页 :3000, admin
           - 配置: /etc/adguardhome/adguardhome.yaml 已预置, work_dir 持久化, 内存上限 128MiB
           - OTA: LuCI 固件升级插件目标仓库改为 Hudd721/actions-build 即可在线升级
+          - DDNS-Go: 官方预编译二进制 v6.18.3 (Plan B, 不编译 Go), 管理页 :9876, 配置 /etc/ddns-go/
+          - WOL: LuCI 系统→Wake on LAN (etherwake)
+          - Samba4: USB 存储共享 (ext4/vfat/exfat/ntfs3 kmod), LuCI 服务→网络共享
           - 产物: squashfs-sysupgrade.bin / initramfs.itb" \
             --prerelease=false \
             release/* || \

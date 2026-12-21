@@ -226,20 +226,6 @@ jobs:
           rm -rf package/luci-theme-vantage && mkdir -p package/luci-theme-vantage
           cp -a /tmp/vantage-src/luci-theme-vantage/. package/luci-theme-vantage/
 
-          # 内嵌 Lucky（configs/pt1500h10.config 3.1）：luci-app-lucky（界面）+
-          # lucky（守护进程，wget 预编译二进制，无 Go 编译环节）
-          git clone -q --depth=1 https://github.com/sirpdboy/luci-app-lucky.git /tmp/lucky-src
-          (cd /tmp/lucky-src && git checkout -q 31f068051d) \
-            || echo "[warn] lucky 已前进到 $(git -C /tmp/lucky-src rev-parse --short HEAD)，编译沿用最新"
-          rm -rf package/luci-app-lucky package/lucky
-          cp -a /tmp/lucky-src/luci-app-lucky /tmp/lucky-src/lucky package/
-          # Lucky 守护进程升级到 v3.8.1（2026-12-20 查证：GitHub 上游只有 v3.5.0，
-          # 作者镜像 release.66666.host 首发 3.8.1，文件命名与 Makefile 模板一致，
-          # 故改版本号 + 下载源两处即可；回退：删除本 sed 块即回到 2.27.2）
-          sed -i \
-            -e 's|PKG_VERSION:=2\.27\.2|PKG_VERSION:=3.8.1|' \
-            -e 's|https://github.com/gdy666/lucky/releases/download/v$(PKG_VERSION)/|https://release.66666.host/v$(PKG_VERSION)/$(PKG_VERSION)_lucky/|' \
-            package/lucky/Makefile
           ./scripts/feeds update -a
           if [ -f feeds/rtl9617c/.gitmodules ]; then
             (cd feeds/rtl9617c && git submodule update --init --recursive)
@@ -288,7 +274,9 @@ jobs:
           grep -q "^CONFIG_PACKAGE_wireguard-tools=y" .config || { echo "MISSING: wireguard-tools"; exit 1; }
           grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config || { echo "MISSING: kmod-wireguard"; exit 1; }
           grep -q "^# CONFIG_PACKAGE_adguardhome is not set" .config || { echo "MISSING: adguardhome 应禁用（Plan B 预编译二进制注入）"; exit 1; }
-          echo "[OK] 机型 + LuCI 中文 + RTL9617C 面板 + WireGuard + ADG 预编译版 配置校验通过"
+          grep -q "^CONFIG_PACKAGE_etherwake=y" .config || { echo "MISSING: etherwake (WOL)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-wakeonlan=y" .config || { echo "MISSING: luci-app-wakeonlan (WOL 面板)"; exit 1; }
+          echo "[OK] 机型 + LuCI 中文 + RTL9617C 面板 + WireGuard + ADG/ddns-go 预编译版 + WOL 配置校验通过"
 
       # overlay 配置注入：overlay/pt1500h10/<模块>/files/ → src/files/
       - name: Apply overlay (runtime customization)
@@ -354,6 +342,38 @@ jobs:
           chmod +x "$I"
           ls -lh src/files/usr/bin/AdGuardHome
           echo "[OK] AdGuardHome 官方预编译二进制已注入 files/"
+
+      # DDNS-Go 同走 Plan B：官方预编译二进制（v6.18.3，2026-12-21 查证资产存在），
+      # 管理 Web 在 :9876，首次启动浏览器进入设置；配置持久化 /etc/ddns-go/
+      - name: Inject prebuilt ddns-go (official binary, no Go build)
+        run: |
+          mkdir -p src/files/usr/bin src/files/etc/init.d
+          curl -fsSL --retry 3 --retry-delay 5 -o /tmp/ddnsgo.tar.gz \
+            "https://github.com/jeessy2/ddns-go/releases/download/v6.18.3/ddns-go_6.18.3_linux_arm64.tar.gz"
+          rm -rf /tmp/ddnsgo-extract && mkdir -p /tmp/ddnsgo-extract
+          tar -xzf /tmp/ddnsgo.tar.gz -C /tmp/ddnsgo-extract
+          DDNSBIN="$(find /tmp/ddnsgo-extract -type f -name ddns-go | head -1)"
+          [ -n "$DDNSBIN" ] || { echo "ERROR: 包内未找到 ddns-go 二进制"; exit 1; }
+          cp "$DDNSBIN" src/files/usr/bin/ddns-go
+          chmod +x src/files/usr/bin/ddns-go
+          file src/files/usr/bin/ddns-go | grep -q "ELF 64-bit.*ARM aarch64" \
+            || { echo "ERROR: 预编译二进制校验失败（非 aarch64 ELF）"; exit 1; }
+          I='src/files/etc/init.d/ddns-go'
+          echo '#!/bin/sh /etc/rc.common' > "$I"
+          echo '# ddns-go 官方预编译二进制（Plan B），管理页 http://<ip>:9876' >> "$I"
+          echo 'START=98' >> "$I"
+          echo 'USE_PROCD=1' >> "$I"
+          echo 'start_service() {' >> "$I"
+          echo '    procd_open_instance' >> "$I"
+          echo '    procd_set_param command /usr/bin/ddns-go -l :9876 -f 300 -c /etc/ddns-go/ddns-go.yaml' >> "$I"
+          echo '    procd_set_param respawn' >> "$I"
+          echo '    procd_set_param stdout 1' >> "$I"
+          echo '    procd_set_param stderr 1' >> "$I"
+          echo '    procd_close_instance' >> "$I"
+          echo '}' >> "$I"
+          chmod +x "$I"
+          ls -lh src/files/usr/bin/ddns-go
+          echo "[OK] ddns-go 官方预编译二进制已注入 files/"
 
       - name: Download all sources
         working-directory: src
@@ -448,8 +468,10 @@ jobs:
           - Web 后台: LuCI 中文界面 (Argon 主题, autocore + cpufreq)
           - RTL9617C 特色: PON 管理面板 / QoS v2 / PE 卸载引擎 / FXS 电话口 / IPTV v2 / 多WAN
           - 网络: BBR + CAKE, PPPoE/IPv6 协议页, tproxy/tun 内核模块, 常用诊断工具
-          - 插件: WireGuard + AdGuard Home (预配置接管 53 端口, dnsmasq 退守 54)
+          - 插件: WireGuard + AdGuard Home (预配置接管 53 端口, dnsmasq 退守 54) + DDNS-Go + WOL
           - AdGuardHome: 官方预编译二进制 v1.0.2 (Plan B, 不编译 Go), admin, 管理页 :3000, 内存软上限 128MiB
+          - DDNS-Go: 官方预编译二进制 v6.18.3 (Plan B), 管理页 :9876, 配置 /etc/ddns-go/
+          - WOL: LuCI 系统→Wake on LAN (etherwake)
           - 时区: Asia/Shanghai
           - 产物: sysupgrade.itb (正式刷机) / recovery.itb (恢复引导)" \
             --prerelease=false \
