@@ -12,9 +12,9 @@ on:
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-22 前移到 4512e95（内核 config +2：BOOTPARAM_HUNG_TASK_PANIC/SOFTLOCKUP_PANIC——LAN IP 死机 #22 的取证开关，panic 落盘 ramoops 后热重启；上钉 83001fb0 全链路已在 r37 设备端实证）"
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-22 晚前移到 71c78e1d（12-22 批量 11 提交：目标目录改名 rtl9617c→taurus——本 config/workflow 已同步迁移；netifd topology 事件修复+conntrack events，处 #22 死机家族路径；mtd spinand 三家新闪存支持；tyfca1 设备修复；pon T-CONT 日志降噪；上游 workflow 可选插件——不影响本仓库）。工具链指纹随 target config 变化，首轮会重建工具链缓存，属预期"
         required: false
-        default: "4512e95"
+        default: "71c78e1d"
       config_file:
         description: "配置文件路径"
         required: true
@@ -31,6 +31,10 @@ on:
         description: "要打包进固件的 overlay 配置模块（逗号分隔，见 overlay/pt1500h10/ 目录）"
         required: true
         default: "base,adguardhome,wireguard"
+      housekeeping:
+        description: "清理旧 workflow runs 与本设备旧 release（保留最新 5 个，按 pt1500h10- 前缀隔离，不碰另一台设备）。默认关：release 是刷机回滚档案，只在确认不需要旧版本回滚时勾选"
+        type: boolean
+        default: false
       all_kmods:
         description: "同时编译全部 kmod 并打包（自建 kmod 软件源用，编译时间显著增加）"
         type: boolean
@@ -100,7 +104,7 @@ jobs:
         run: |
           REPO="${{ inputs.source_repo || 'crysister/rtl9617c-immortalwrt' }}"
           BRANCH="${{ inputs.source_branch || 'master' }}"
-          PIN="${{ inputs.source_commit || '4512e95' }}"
+          PIN="${{ inputs.source_commit || '71c78e1d' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" src
           if [ -n "$PIN" ]; then
             # GitHub 拒绝按任意历史 SHA 拉取（只允许分支/tag 尖端，实测复现
@@ -138,7 +142,7 @@ jobs:
             {
               find tools toolchain include -type f -print0 2>/dev/null \
                 | LC_ALL=C sort -z | xargs -0 md5sum 2>/dev/null
-              for f in target/linux/rtl9617c/Makefile target/linux/rtl9617c/config-*; do
+              for f in target/linux/taurus/Makefile target/linux/taurus/config-*; do
                 [ -f "$f" ] && md5sum "$f"
               done
             } | md5sum | cut -c1-16
@@ -226,11 +230,20 @@ jobs:
           rm -rf package/luci-theme-vantage && mkdir -p package/luci-theme-vantage
           cp -a /tmp/vantage-src/luci-theme-vantage/. package/luci-theme-vantage/
 
+          # VIKINGYFY/packages：wolultra（WOL 定时唤醒）+ miniupnpd（UPnP，默认关闭）
+          # miniupnpd 与 packages feed 同名，安装时 -p 强制取本 feed
+          # （官方 feed 2.3.11 偏旧且缺租期上限安全补丁 910-upnp-cap-port-mapping-lease）
+          if ! grep -q "src-git vikingyfy" feeds.conf feeds.conf.default 2>/dev/null; then
+            printf 'src-git vikingyfy https://github.com/VIKINGYFY/packages.git^c7ccfed34777\n' >> feeds.conf.default
+          fi
+
           ./scripts/feeds update -a
           if [ -f feeds/rtl9617c/.gitmodules ]; then
             (cd feeds/rtl9617c && git submodule update --init --recursive)
           fi
           ./scripts/feeds install -a
+          # 定向安装：wolultra 仅 vikingyfy 有；miniupnpd 强制取 vikingyfy（与 packages feed 同名）
+          ./scripts/feeds install -f -p vikingyfy luci-app-wolultra miniupnpd
           # 锁定 multiwan 到已确认版本 d237b16（crysister/luci-app-rtl9617c-multiwan，
           # 防止 feed 子模块指针漂移导致不可复现编译；需要更新时改这一行 SHA）
           (cd feeds/rtl9617c/luci-app-rtl9617c-multiwan 2>/dev/null && \
@@ -256,7 +269,7 @@ jobs:
           cd src
           make defconfig
           echo "=== 关键配置校验 ==="
-          grep -q "^CONFIG_TARGET_rtl9617c_generic_DEVICE_youhua_pt1500_h10_2p5g=y" .config || { echo "MISSING: device profile"; exit 1; }
+          grep -q "^CONFIG_TARGET_taurus_generic_DEVICE_youhua_pt1500_h10_2p5g=y" .config || { echo "MISSING: device profile"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci=y" .config || { echo "MISSING: luci"; exit 1; }
           grep -q "^CONFIG_PACKAGE_uhttpd=y" .config || { echo "MISSING: uhttpd (web server)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-base=y" .config || { echo "MISSING: luci-base"; exit 1; }
@@ -275,7 +288,11 @@ jobs:
           grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config || { echo "MISSING: kmod-wireguard"; exit 1; }
           grep -q "^# CONFIG_PACKAGE_adguardhome is not set" .config || { echo "MISSING: adguardhome 应禁用（Plan B 预编译二进制注入）"; exit 1; }
           grep -q "^CONFIG_PACKAGE_etherwake=y" .config || { echo "MISSING: etherwake (WOL)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-wol=y" .config || { echo "MISSING: luci-app-wol (WOL 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-wolultra=y" .config || { echo "MISSING: luci-app-wolultra (WOL 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_miniupnpd=y" .config || { echo "MISSING: miniupnpd (UPnP，默认关闭)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-upnp=y" .config || { echo "MISSING: luci-app-upnp (UPnP 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_vnstat2=y" .config || { echo "MISSING: vnstat2 (流量统计)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-vnstat2=y" .config || { echo "MISSING: luci-app-vnstat2 (流量统计面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-i18n-wol-zh-cn=y" .config || { echo "MISSING: luci-i18n-wol-zh-cn (WOL 中文包伞开关未生效)"; exit 1; }
           echo "[OK] 机型 + LuCI 中文 + RTL9617C 面板 + WireGuard + ADG/ddns-go 预编译版 + WOL 配置校验通过"
 
@@ -300,52 +317,10 @@ jobs:
           echo "=== 最终 overlay 文件清单 ==="
           find src/files -type f 2>/dev/null | sort
 
-      # Plan B：AdGuardHome 用官方预编译二进制，彻底绕开 Go 模块缓存
-      # （go-mod-cache 三次残缺解压：internal 包丢失 → "no required module
-      #  provides package"，2026-12-19/21 两次翻车同一病根）。
-      # 二进制注入 files/，随镜像打包；init 为独立 procd 脚本（GOMEMLIMIT=128MiB）。
+      # ADG 同走 Plan B：官方预编译二进制，根治 go-mod-cache 残缺缓存病根
+      # （2026-12-19/21/22 三次翻车同一签名；逻辑单一来源 .github/scripts/inject-adguardhome.sh）
       - name: Inject prebuilt AdGuardHome (official binary, no Go build)
-        run: |
-          mkdir -p src/files/usr/bin src/files/etc/init.d
-          URL="https://github.com/AdguardTeam/AdGuardHome/releases/download/v1.0.2/AdGuardHome_linux_arm64.tar.gz"
-          curl -fsSL --retry 3 --retry-delay 5 -o /tmp/adg.tar.gz "$URL" \
-            || curl -fsSL --retry 3 -o /tmp/adg.tar.gz \
-               "https://github.com/AdguardTeam/AdGuardHome/releases/latest/download/AdGuardHome_linux_arm64.tar.gz"
-          # 官方包成员名带 "./" 前缀（字面匹配陷阱，2026-12-21 复现：
-          # "AdGuardHome/AdGuardHome: Not found in archive"）。解包后 find
-          # 定位二进制，对任何目录结构变化免疫。
-          rm -rf /tmp/adg-extract && mkdir -p /tmp/adg-extract
-          tar -xzf /tmp/adg.tar.gz -C /tmp/adg-extract
-          ADGBIN="$(find /tmp/adg-extract -type f -name AdGuardHome | head -1)"
-          [ -n "$ADGBIN" ] || { echo "ERROR: 包内未找到 AdGuardHome 二进制"; exit 1; }
-          cp "$ADGBIN" src/files/usr/bin/AdGuardHome
-          chmod +x src/files/usr/bin/AdGuardHome
-          file src/files/usr/bin/AdGuardHome | grep -q "ELF 64-bit.*ARM aarch64" \
-            || { echo "ERROR: 预编译二进制校验失败（非 aarch64 ELF）"; exit 1; }
-          # 生成 procd init 脚本（echo 行式，避免 heredoc 缩进陷阱）
-          I='src/files/etc/init.d/adguardhome'
-          echo '#!/bin/sh /etc/rc.common' > "$I"
-          echo '# AdGuardHome 官方预编译二进制（Plan B，替代 packages feed 源码编译版）' >> "$I"
-          echo '# 配置: /etc/adguardhome/adguardhome.yaml（overlay 预置）' >> "$I"
-          echo '# 内存软上限 128MiB（GOMEMLIMIT）：512MB RAM 机型上防止 Go 堆' >> "$I"
-          echo '# 无上限增长触发 OOM 误杀 dnsmasq（DHCP 随之消失）' >> "$I"
-          echo 'START=99' >> "$I"
-          echo 'USE_PROCD=1' >> "$I"
-          echo 'start_service() {' >> "$I"
-          echo '    mkdir -p /etc/adguardhome/work    # work 目录：首启统计/过滤数据落盘' >> "$I"
-          echo '    procd_open_instance' >> "$I"
-          echo '    procd_set_param command /usr/bin/AdGuardHome --no-check-update -w /etc/adguardhome/work -c /etc/adguardhome/adguardhome.yaml' >> "$I"
-          echo '    procd_set_param env GOMEMLIMIT=134217728' >> "$I"
-          echo '    # 无限重试（默认仅 5 次）：开机早期 dnsmasq/uci-defaults 尚未完成 53 端口' >> "$I"
-          echo '    # 交接时可能瞬时冲突，ADG 空蹬 5 次即永久躺平（r37 设备端实证症状）' >> "$I"
-          echo '    procd_set_param respawn 3600 5 0' >> "$I"
-          echo '    procd_set_param stdout 1' >> "$I"
-          echo '    procd_set_param stderr 1' >> "$I"
-          echo '    procd_close_instance' >> "$I"
-          echo '}' >> "$I"
-          chmod +x "$I"
-          ls -lh src/files/usr/bin/AdGuardHome
-          echo "[OK] AdGuardHome 官方预编译二进制已注入 files/"
+        run: bash .github/scripts/inject-adguardhome.sh src
 
       # DDNS-Go 同走 Plan B：官方预编译二进制（v6.18.3，2026-12-21 查证资产存在），
       # 管理 Web 在 :9876，首次启动浏览器进入设置；配置持久化 /etc/ddns-go/
@@ -409,14 +384,14 @@ jobs:
 
       - name: List firmware output
         run: |
-          echo "=== bin/targets/rtl9617c/generic/ ==="
-          ls -lh src/bin/targets/rtl9617c/generic/
+          echo "=== bin/targets/taurus/generic/ ==="
+          ls -lh src/bin/targets/taurus/generic/
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
           name: immortalwrt-youhua_pt1500_h10_2p5g-${{ steps.src.outputs.sha }}
-          path: src/bin/targets/rtl9617c/generic/
+          path: src/bin/targets/taurus/generic/
           if-no-files-found: error
           retention-days: 30
 
@@ -425,9 +400,9 @@ jobs:
           ALL_KMODS: ${{ inputs.all_kmods || false }}
         run: |
           mkdir -p release
-          find src/bin/targets/rtl9617c/generic -maxdepth 1 -type f -exec cp -v {} release/ \;
-          if [ "${ALL_KMODS}" = "true" ] && [ -d src/bin/targets/rtl9617c/generic/packages ]; then
-            tar -C src/bin/targets/rtl9617c/generic -cf - packages | zstd -T0 -9 -o release/pt1500h10-kmods-packages.tar.zst
+          find src/bin/targets/taurus/generic -maxdepth 1 -type f -exec cp -v {} release/ \;
+          if [ "${ALL_KMODS}" = "true" ] && [ -d src/bin/targets/taurus/generic/packages ]; then
+            tar -C src/bin/targets/taurus/generic -cf - packages | zstd -T0 -9 -o release/pt1500h10-kmods-packages.tar.zst
           fi
           ls -lh release/
 
@@ -450,7 +425,9 @@ jobs:
           - 插件: WireGuard + AdGuard Home (预配置接管 53 端口, dnsmasq 退守 54) + DDNS-Go + WOL
           - AdGuardHome: 官方预编译二进制 v1.0.2 (Plan B, 不编译 Go), admin, 管理页 :3000, 内存软上限 128MiB
           - DDNS-Go: 官方预编译二进制 v6.18.3 (Plan B), 管理页 :9876, 配置 /etc/ddns-go/
-          - WOL: LuCI Wake-on-LAN 面板 (luci-app-wol + etherwake, 中文包已启用)
+          - WOL: wolultra（etherwake 引擎 + 每客户端定时唤醒, 中文包齐）
+          - UPnP: miniupnpd + luci-app-upnp, 服务默认关闭（LuCI 服务→UPnP 手动启用才生效）
+          - 流量统计: vnStat2 + luci-app-vnstat2 (中文包已启用, 数据库迁移 /etc/vnstat 持久化, 监控 br-lan + WAN)
           - 时区: Asia/Shanghai
           - 产物: sysupgrade.itb (正式刷机) / recovery.itb (恢复引导)" \
             --prerelease=false \
@@ -459,6 +436,29 @@ jobs:
 
       # 只在构建成功后写 dl 缓存：失败/取消的运行不再产生半成品快照，从机制上
       # 杜绝 go-mod-cache 残缺反复翻车（v2/v3 两次翻车同一病根）
+
+      # ===== 仓库维护（可选，默认关；借鉴 crysister 官方 openwrt-builder.yml 尾部） =====
+      # delete-workflow-runs 用第三方 action；旧 release 用 gh CLI（官方同款理由：
+      # dev-drprasad/delete-older-releases 长期 node20 弃用警告）。
+      # 与官方的差异：本仓库两台设备共用，按 tag 前缀隔离，各留最新 5 个。
+      - name: Housekeeping (delete old runs & releases)
+        if: (!cancelled()) && github.event_name == 'workflow_dispatch' && inputs.housekeeping
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEVICE_PREFIX: "pt1500h10-"
+        run: |
+          echo "=== 现有 release（本设备前缀） ==="
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq ".[] | select(.tagName | startswith(env.DEVICE_PREFIX)) | .tagName + "  " + .createdAt"
+          KEEP=5
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq "[.[] | select(.tagName | startswith(env.DEVICE_PREFIX))] | sort_by(.createdAt) | reverse | .[$KEEP:] | .[].tagName" > /tmp/old-tags.txt
+          while IFS= read -r tag; do
+            if [ -z "$tag" ]; then continue; fi
+            echo "删除本设备旧 release: $tag"
+            gh release delete "$tag" --yes --cleanup-tag || echo "警告：$tag 删除失败，跳过"
+          done < /tmp/old-tags.txt
+          echo "=== 清理旧 workflow runs（保留最近 8 次） ==="
       - name: Save dl cache (success only)
         if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.enable_ccache) }}
         uses: actions/cache/save@v4

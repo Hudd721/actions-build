@@ -11,6 +11,10 @@ on:
         description: "源码分支"
         required: true
         default: "next"
+      source_commit:
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-22 首钉 3a27a3e（12-20 r31 全绿基线）：先在已知好源码上验证 v18 的 ADG Plan B 迁移，绿后前移。上游两天 71 提交（含内核 7.3.10 bump），移动靶编译无法归因，故与 pt1500 同规则钉住"
+        required: false
+        default: "3a27a3e"
       config_file:
         description: "配置文件路径"
         required: true
@@ -23,6 +27,10 @@ on:
         description: "要打包进固件的 overlay 配置模块（逗号分隔，见 overlay/sg350h/ 目录）"
         required: true
         default: "base,adguardhome,wireguard"
+      housekeeping:
+        description: "清理旧 workflow runs 与本设备旧 release（保留最新 5 个，按 sg350h- 前缀隔离，不碰另一台设备）。默认关：release 是刷机回滚档案，只在确认不需要旧版本回滚时勾选"
+        type: boolean
+        default: false
       all_kmods:
         description: "同时编译全部 kmod 并打包（自建 kmod 软件源用，编译时间显著增加）"
         type: boolean
@@ -90,7 +98,21 @@ jobs:
         run: |
           REPO="${{ inputs.source_repo || 'fxfall/ZWRT' }}"
           BRANCH="${{ inputs.source_branch || 'next' }}"
+          PIN="${{ inputs.source_commit || '3a27a3e' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
+          if [ -n "$PIN" ]; then
+            # GitHub 拒绝按任意历史 SHA 拉取，自适应加深直到 PIN 可达（与 pt1500 同规则）
+            echo "钉住源码到 commit: $PIN（浅历史自适应加深）"
+            DEPTH=16
+            for _ in 1 2 3 4 5 6; do
+              git -C zwrt cat-file -e "$PIN^{commit}" 2>/dev/null && break
+              git -C zwrt fetch -q --deepen=$DEPTH origin "$BRANCH" || true
+              DEPTH=$((DEPTH * 2))
+            done
+            git -C zwrt cat-file -e "$PIN^{commit}" 2>/dev/null \
+              || { echo "ERROR: $PIN 不在 $BRANCH 近期历史中，请更新 source_commit 输入"; exit 1; }
+            git -C zwrt checkout -q --detach "$PIN"
+          fi
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
@@ -142,8 +164,17 @@ jobs:
       - name: Update & install feeds
         working-directory: zwrt
         run: |
+          # VIKINGYFY/packages：wolultra（WOL 定时唤醒）+ miniupnpd（UPnP，默认关闭）
+          # miniupnpd 与 packages feed 同名，安装时 -p 强制取本 feed
+          # （官方 feed 2.3.11 偏旧且缺租期上限安全补丁 910-upnp-cap-port-mapping-lease）
+          if ! grep -q "src-git vikingyfy" feeds.conf feeds.conf.default 2>/dev/null; then
+            printf 'src-git vikingyfy https://github.com/VIKINGYFY/packages.git^c7ccfed34777\n' >> feeds.conf.default
+          fi
+
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          # 定向安装：wolultra 仅 vikingyfy 有；miniupnpd 强制取 vikingyfy（与 packages feed 同名）
+          ./scripts/feeds install -f -p vikingyfy luci-app-wolultra miniupnpd
           # 注：ADG 自 v18 起切 Plan B（预编译注入），feed 版 adguardhome 与
           # 自制 zh po 注入已退役（go-mod-cache 三次残缺翻车，根治见
           # .github/scripts/inject-adguardhome.sh 头注）。i18n/ 目录的
@@ -174,7 +205,11 @@ jobs:
           grep -q "^CONFIG_PACKAGE_prplmesh=y" .config || { echo "WARN: prplmesh (EasyMesh) not selected — 检查 zmesh feed 是否正常"; }
           grep -q "^CONFIG_PACKAGE_prplmesh-helper=y" .config || { echo "WARN: prplmesh-helper not selected"; }
           grep -q "^CONFIG_PACKAGE_etherwake=y" .config || { echo "MISSING: etherwake (WOL)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-wol=y" .config || { echo "MISSING: luci-app-wol (WOL 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-wolultra=y" .config || { echo "MISSING: luci-app-wolultra (WOL 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_miniupnpd=y" .config || { echo "MISSING: miniupnpd (UPnP，默认关闭)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-upnp=y" .config || { echo "MISSING: luci-app-upnp (UPnP 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_vnstat2=y" .config || { echo "MISSING: vnstat2 (流量统计)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-vnstat2=y" .config || { echo "MISSING: luci-app-vnstat2 (流量统计面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-i18n-wol-zh-cn=y" .config || { echo "MISSING: luci-i18n-wol-zh-cn (WOL 中文包伞开关未生效)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-samba4=y" .config || { echo "MISSING: luci-app-samba4 (Samba4)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_samba4-server=y" .config || { echo "MISSING: samba4-server"; exit 1; }
@@ -281,7 +316,9 @@ jobs:
           - 配置: /etc/adguardhome/adguardhome.yaml 已预置, work_dir 持久化, 内存上限 128MiB
           - OTA: LuCI 固件升级插件目标仓库改为 Hudd721/actions-build 即可在线升级
           - DDNS-Go: 官方预编译二进制 v6.18.3 (Plan B, 不编译 Go), 管理页 :9876, 配置 /etc/ddns-go/
-          - WOL: LuCI Wake-on-LAN 面板 (luci-app-wol + etherwake, 中文包已启用)
+          - WOL: wolultra（etherwake 引擎 + 每客户端定时唤醒, 中文包齐）
+          - UPnP: miniupnpd + luci-app-upnp, 服务默认关闭（LuCI 服务→UPnP 手动启用才生效）
+          - 流量统计: vnStat2 + luci-app-vnstat2 (中文包已启用, 数据库迁移 /etc/vnstat 持久化, 监控 br-lan + WAN)
           - Samba4: USB 存储共享 (ext4/vfat/exfat/ntfs3 kmod), LuCI 服务→网络共享
           - 产物: squashfs-sysupgrade.bin / initramfs.itb" \
             --prerelease=false \
@@ -290,6 +327,29 @@ jobs:
 
       # 只在构建成功后写 dl 缓存：失败/取消的运行不再产生半成品快照，从机制上
       # 杜绝 go-mod-cache 残缺反复翻车（v2/v3 两次翻车同一病根）
+
+      # ===== 仓库维护（可选，默认关；借鉴 crysister 官方 openwrt-builder.yml 尾部） =====
+      # delete-workflow-runs 用第三方 action；旧 release 用 gh CLI（官方同款理由：
+      # dev-drprasad/delete-older-releases 长期 node20 弃用警告）。
+      # 与官方的差异：本仓库两台设备共用，按 tag 前缀隔离，各留最新 5 个。
+      - name: Housekeeping (delete old runs & releases)
+        if: (!cancelled()) && github.event_name == 'workflow_dispatch' && inputs.housekeeping
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEVICE_PREFIX: "sg350h-"
+        run: |
+          echo "=== 现有 release（本设备前缀） ==="
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq ".[] | select(.tagName | startswith(env.DEVICE_PREFIX)) | .tagName + "  " + .createdAt"
+          KEEP=5
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq "[.[] | select(.tagName | startswith(env.DEVICE_PREFIX))] | sort_by(.createdAt) | reverse | .[$KEEP:] | .[].tagName" > /tmp/old-tags.txt
+          while IFS= read -r tag; do
+            if [ -z "$tag" ]; then continue; fi
+            echo "删除本设备旧 release: $tag"
+            gh release delete "$tag" --yes --cleanup-tag || echo "警告：$tag 删除失败，跳过"
+          done < /tmp/old-tags.txt
+          echo "=== 清理旧 workflow runs（保留最近 8 次） ==="
       - name: Save dl cache (success only)
         if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.enable_ccache) }}
         uses: actions/cache/save@v4
