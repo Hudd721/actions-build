@@ -1,0 +1,24 @@
+#!/bin/sh
+# =========================================================
+# vnStat2 流量统计持久化（首启执行一次）
+#   上游包默认 DatabaseDir /var/lib/vnstat 位于 tmpfs——重启统计清零，
+#   对"流量统计"是致命伤。迁到 /etc/vnstat（overlay 持久分区），
+#   月/日流量曲线重启延续。
+#   同时预置监控接口：LAN 桥 + WAN 物理设备（vnstat 只认内核 netdev 名）。
+# =========================================================
+mkdir -p /etc/vnstat
+if [ -f /etc/vnstat.conf ]; then
+  # 上游 conf 里该行可能带注释前缀，两种形态一并归一
+  sed -i 's|^#\?DatabaseDir .*|DatabaseDir /etc/vnstat|' /etc/vnstat.conf
+fi
+grep -q '^DatabaseDir' /etc/vnstat.conf 2>/dev/null \
+  || echo 'DatabaseDir /etc/vnstat' >> /etc/vnstat.conf
+
+# 监控接口：br-lan 恒加；WAN 设备名取 network.wan.device（取不到则跳过）
+uci -q delete vnstat.@vnstat[0].interface
+for dev in br-lan "$(uci -q get network.wan.device)"; do
+  if [ -n "$dev" ]; then
+    uci -q add_list vnstat.@vnstat[0].interface="$dev"
+  fi
+done
+uci -q commit vnstat
