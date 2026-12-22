@@ -164,17 +164,19 @@ jobs:
       - name: Update & install feeds
         working-directory: zwrt
         run: |
-          # VIKINGYFY/packages：wolultra（WOL 定时唤醒）+ miniupnpd（UPnP，默认关闭）
-          # miniupnpd 与 packages feed 同名，安装时 -p 强制取本 feed
-          # （官方 feed 2.3.11 偏旧且缺租期上限安全补丁 910-upnp-cap-port-mapping-lease）
-          if ! grep -q "src-git vikingyfy" feeds.conf feeds.conf.default 2>/dev/null; then
-            printf 'src-git vikingyfy https://github.com/VIKINGYFY/packages.git^c7ccfed34777\n' >> feeds.conf.default
-          fi
-
+          # 内嵌 VIKINGYFY 两应用（v24：feed 方式触发 scripts/feeds 静默 exit 1，
+          # 改用 vantage 同款内嵌模式——package/ 树内嵌包天然优先于同名 feed 包，
+          # miniupnpd 内嵌版(20261222+租期补丁)自动压过 packages feed 的 2.3.11）
+          # 注：GitHub 拒绝按历史 SHA 拉取，checkout 仅在 SHA==tip 时生效，
+          #     上游前进后沿用最新（ wolultra/miniupnpd 均为活跃维护的独立应用，漂移风险低）
+          git clone -q --depth=1 https://github.com/VIKINGYFY/packages.git /tmp/vk-src
+          (cd /tmp/vk-src && git checkout -q c7ccfed34777) \
+            || echo "[warn] VIKINGYFY 已前进到 $(git -C /tmp/vk-src rev-parse --short HEAD)，编译沿用最新"
+          rm -rf package/luci-app-wolultra package/miniupnpd
+          cp -a /tmp/vk-src/luci-app-wolultra package/
+          cp -a /tmp/vk-src/miniupnpd package/
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          # 定向安装：wolultra 仅 vikingyfy 有；miniupnpd 强制取 vikingyfy（与 packages feed 同名）
-          ./scripts/feeds install -f -p vikingyfy luci-app-wolultra miniupnpd
           # 注：ADG 自 v18 起切 Plan B（预编译注入），feed 版 adguardhome 与
           # 自制 zh po 注入已退役（go-mod-cache 三次残缺翻车，根治见
           # .github/scripts/inject-adguardhome.sh 头注）。i18n/ 目录的
