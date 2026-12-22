@@ -19,6 +19,9 @@ uci -q commit network
 
 # dnsmasq 让出 53 端口给 AdGuardHome，自己退守 54（继续负责 DHCP 和本地域名）
 uci -q set dhcp.@dnsmasq[0].port='54'
+# 显式下发 DHCP option 6，让 v4 客户端直达 AdGuardHome（192.168.10.1）：
+# dnsmasq 端口≠53 时不再自动把自己作为 DNS 下发，缺此行 LAN 客户端拿不到 DNS
+uci -q add_list dhcp.lan.dhcp_option='6,192.168.10.1'
 uci -q commit dhcp
 
 # 清道夫：dnsmasq 遇到非法主机名（中文/空格/点号等）会拒绝启动整个服务，
