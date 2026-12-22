@@ -6,7 +6,7 @@
 |---|---|---|---|---|
 | STAR SG350H (ZX279133) | `fxfall/ZWRT@next` | `configs/sg350h.config` | `overlay/sg350h/` | Build SG350H |
 | YouHua PT1500-H10 2.5G (RTL9617C) | `crysister/rtl9617c-immortalwrt@master` | `configs/pt1500h10.config` | `overlay/pt1500h10/` | Build PT1500-H10 |
-| JCG Q30 Pro (MT7981A, 旁路由) | `padavanonly/immortalwrt-mt798x-6.6@openwrt-24.10-6.6` | `configs/q30pro.config` | `overlay/q30pro/` | Build Q30 Pro |
+| JCG Q30 Pro (MT7981B, 旁路由) | `fxfall/ZWRT@next`（钉 e8e63f4；jcg_q30-pro 为 OpenWrt 官方机型 626344c9，本树 mediatek 内核 6.12 无 hnat 补丁；同树的 sg350h 走 zte/ZX279133 目标，二者 target 不同不可互证） | `configs/q30pro.config` | `overlay/q30pro/` | Build Q30 Pro |
 
 ## 目录结构（2026-12-20 结构统一版）
 
@@ -21,10 +21,11 @@ actions-build/
 │   ├── pt1500h10.config
 │   └── q30pro.config
 ├── overlay/                        # ★ 文件级定制的唯一入口，按 设备/模块 组织
+│   │                               #   base 模块含 DNS 劫持防护（99-dns-firewall）
 │   ├── sg350h/
 │   │   ├── base/                   #   LAN 192.168.10.1、dnsmasq 退守 54、清道夫、时区
 │   │   ├── adguardhome/            #   ADH 服务自启 / 内存上限 / 预置 adguardhome.yaml
-│   │   └── wireguard/              #   WG 防火墙规则（zone/双向转发/WAN 放行 51820）
+│   │   └── wireguard/              #   WG 防火墙规则（zone/双向转发/WAN 放行 1194）
 │   ├── pt1500h10/
 │   │   ├── base/                   #   LAN 192.168.11.1、option 6、清道夫、时区
 │   │   ├── adguardhome/
@@ -47,7 +48,9 @@ actions-build/
   仓库里不留副本
 - **ADG 中文翻译** → `i18n/luci-app-adguardhome/zh_Hans.po`（工作流注入，不属于 overlay）
 - **WG 防火墙端口** → `overlay/<机型>/wireguard/files/etc/uci-defaults/99-wireguard-firewall`
-  第 9 行 `WG_PORT=51820`
+  第 6 行 `WG_PORT=1194`
+- **DNS 劫持/DoT 封锁/HttpDNS 封锁** → `overlay/<机型>/base/files/etc/uci-defaults/99-dns-firewall`
+  （sg350h 按 192.168.10.x 网段、pt1500h10 按 192.168.11.x 网段生成）
 
 ## 上传到 GitHub
 
@@ -80,6 +83,9 @@ actions-build/  ← 仓库根目录
 
 ## 维护
 
+- **RTL9617C 源码特色功能（多宽带总控/PE/FXS/PON/流控v2/IPTVv2 与硬件加速、VPN 加速、
+  攻击防护、流量镜像等）一律按源码默认勾选，不在 config 里增删开关**；
+  运行期调整走 LuCI 各功能页（勾选指南见 2026-12-15 会话结论：PON 直连默认+按需点开）
 - **加插件**：编辑 `configs/<机型>.config` 加一行 `CONFIG_PACKAGE_xxx=y`
   - 中文语言包规则：官方/luci.mk 构建的应用，中文包由 `CONFIG_LUCI_LANG_zh_Hans=y` 伞开关
     自动选中（构建期 defconfig 校验会确认 luci-i18n-base-zh-cn 生效）；**手写 Makefile 的
