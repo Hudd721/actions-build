@@ -144,13 +144,10 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          # 注入 luci-app-adguardhome 简体中文 po：
-          # 上游应用只有 lo 语言（无 zh_Hans），伞开关无从生成语言包。
-          # 注入后 luci.mk 会生成 luci-i18n-adguardhome-zh-cn 并被 LUCI_LANG_zh_Hans 选中。
-          mkdir -p feeds/luci/applications/luci-app-adguardhome/po/zh_Hans
-          cp "$GITHUB_WORKSPACE/i18n/luci-app-adguardhome/zh_Hans.po" \
-            feeds/luci/applications/luci-app-adguardhome/po/zh_Hans/adguardhome.po
-          echo "[i18n] adguardhome 中文 po 已注入"
+          # 注：ADG 自 v18 起切 Plan B（预编译注入），feed 版 adguardhome 与
+          # 自制 zh po 注入已退役（go-mod-cache 三次残缺翻车，根治见
+          # .github/scripts/inject-adguardhome.sh 头注）。i18n/ 目录的
+          # zh_Hans.po 保留存档，不再参与构建。
 
       - name: Apply .config
         env:
@@ -173,9 +170,6 @@ jobs:
           make defconfig
           echo "=== 关键配置校验 ==="
           grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y" .config || { echo "MISSING: device profile"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_adguardhome=y" .config || { echo "MISSING: adguardhome"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-i18n-adguardhome-zh-cn=y" .config || { echo "MISSING: luci-i18n-adguardhome-zh-cn (ADG 中文 po 注入失败)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-adguardhome=y" .config || { echo "WARN: luci-app-adguardhome not selected"; }
           grep -q "^CONFIG_PACKAGE_luci-app-fwupdate=y" .config || { echo "WARN: luci-app-fwupdate not selected (OTA 不可用)"; }
           grep -q "^CONFIG_PACKAGE_prplmesh=y" .config || { echo "WARN: prplmesh (EasyMesh) not selected — 检查 zmesh feed 是否正常"; }
           grep -q "^CONFIG_PACKAGE_prplmesh-helper=y" .config || { echo "WARN: prplmesh-helper not selected"; }
@@ -213,35 +207,14 @@ jobs:
 
       # DDNS-Go Plan B：官方预编译二进制（v6.18.3，2026-12-21 查证资产存在），
       # 管理 Web 在 :9876，首次启动浏览器进入设置；配置持久化 /etc/ddns-go/
+      # ddns-go Plan B 注入：逻辑单一来源 .github/scripts/inject-ddnsgo.sh
+      # （下载/校验/init/目录保障集中维护，避免双工作流漂移）
       - name: Inject prebuilt ddns-go (official binary, no Go build)
-        run: |
-          mkdir -p zwrt/files/usr/bin zwrt/files/etc/init.d
-          curl -fsSL --retry 3 --retry-delay 5 -o /tmp/ddnsgo.tar.gz \
-            "https://github.com/jeessy2/ddns-go/releases/download/v6.18.3/ddns-go_6.18.3_linux_arm64.tar.gz"
-          rm -rf /tmp/ddnsgo-extract && mkdir -p /tmp/ddnsgo-extract
-          tar -xzf /tmp/ddnsgo.tar.gz -C /tmp/ddnsgo-extract
-          DDNSBIN="$(find /tmp/ddnsgo-extract -type f -name ddns-go | head -1)"
-          [ -n "$DDNSBIN" ] || { echo "ERROR: 包内未找到 ddns-go 二进制"; exit 1; }
-          cp "$DDNSBIN" zwrt/files/usr/bin/ddns-go
-          chmod +x zwrt/files/usr/bin/ddns-go
-          file zwrt/files/usr/bin/ddns-go | grep -q "ELF 64-bit.*ARM aarch64" \
-            || { echo "ERROR: 预编译二进制校验失败（非 aarch64 ELF）"; exit 1; }
-          I='zwrt/files/etc/init.d/ddns-go'
-          echo '#!/bin/sh /etc/rc.common' > "$I"
-          echo '# ddns-go 官方预编译二进制（Plan B），管理页 http://<ip>:9876' >> "$I"
-          echo 'START=98' >> "$I"
-          echo 'USE_PROCD=1' >> "$I"
-          echo 'start_service() {' >> "$I"
-          echo '    procd_open_instance' >> "$I"
-          echo '    procd_set_param command /usr/bin/ddns-go -l :9876 -f 300 -c /etc/ddns-go/ddns-go.yaml' >> "$I"
-          echo '    procd_set_param respawn' >> "$I"
-          echo '    procd_set_param stdout 1' >> "$I"
-          echo '    procd_set_param stderr 1' >> "$I"
-          echo '    procd_close_instance' >> "$I"
-          echo '}' >> "$I"
-          chmod +x "$I"
-          ls -lh zwrt/files/usr/bin/ddns-go
-          echo "[OK] ddns-go 官方预编译二进制已注入 files/"
+        run: bash .github/scripts/inject-ddnsgo.sh zwrt
+
+      # ADG 同走 Plan B：与 pt1500 同一共享脚本，彻底绕开 go-mod-cache 病根
+      - name: Inject prebuilt AdGuardHome (official binary, no Go build)
+        run: bash .github/scripts/inject-adguardhome.sh zwrt
 
       - name: Download all sources
         working-directory: zwrt
