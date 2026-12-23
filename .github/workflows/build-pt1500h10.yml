@@ -291,11 +291,11 @@ jobs:
           grep -q "^# CONFIG_PACKAGE_adguardhome is not set" .config || { echo "MISSING: adguardhome 应禁用（Plan B 预编译二进制注入）"; exit 1; }
           grep -q "^CONFIG_PACKAGE_etherwake=y" .config || { echo "MISSING: etherwake (WOL)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-wolultra=y" .config || { echo "MISSING: luci-app-wolultra (WOL 面板)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_miniupnpd=y" .config || { echo "MISSING: miniupnpd (UPnP，默认关闭)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_miniupnpd-nftables=y" .config || { echo "MISSING: miniupnpd-nftables (UPnP，默认关闭)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-upnp=y" .config || { echo "MISSING: luci-app-upnp (UPnP 面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_vnstat2=y" .config || { echo "MISSING: vnstat2 (流量统计)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-vnstat2=y" .config || { echo "MISSING: luci-app-vnstat2 (流量统计面板)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-i18n-wol-zh-cn=y" .config || { echo "MISSING: luci-i18n-wol-zh-cn (WOL 中文包伞开关未生效)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-i18n-wolultra-zh-cn=y" .config || { echo "MISSING: luci-i18n-wolultra-zh-cn (WOL 中文包)"; exit 1; }
           echo "[OK] 机型 + LuCI 中文 + RTL9617C 面板 + WireGuard + ADG/ddns-go 预编译版 + WOL 配置校验通过"
 
       # overlay 配置注入：overlay/pt1500h10/<模块>/files/ → src/files/
