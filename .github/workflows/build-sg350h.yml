@@ -12,9 +12,9 @@ on:
         required: true
         default: "next"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-22 首钉 3a27a3e（12-20 r31 全绿基线）：先在已知好源码上验证 v18 的 ADG Plan B 迁移，绿后前移。上游两天 71 提交（含内核 7.3.10 bump），移动靶编译无法归因，故与 pt1500 同规则钉住"
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-24 前移到 d8a351989（自 3a27a3e 约 145 提交：zmesh AC 完整落地——独立AC模式/中兴从节点RoomPON配对/无线回程/TPDS与漫游修复；sqm-npu v6.1 硬件L4S；内核 7.3.9→7.3.10；zx279133 PON GEM/T-CONT 清理、Wi-Fi硬件桥、SEC 加密环满排队；PPPoE WAN 端口角色与 IPv6 校验和修复；NTP/dropbear 加固；新机型潮不进本固件）"
         required: false
-        default: "3a27a3e"
+        default: "d8a351989"
       config_file:
         description: "配置文件路径"
         required: true
@@ -208,6 +208,8 @@ jobs:
           grep -q "^CONFIG_PACKAGE_prplmesh-helper=y" .config || { echo "WARN: prplmesh-helper not selected"; }
           grep -q "^CONFIG_PACKAGE_etherwake=y" .config || { echo "MISSING: etherwake (WOL)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-wolultra=y" .config || { echo "MISSING: luci-app-wolultra (WOL 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_zmeshd=y" .config || { echo "MISSING: zmeshd (ZMesh AC 主控)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-zmesh=y" .config || { echo "MISSING: luci-app-zmesh (Mesh 组网页面)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_miniupnpd-nftables=y" .config || { echo "MISSING: miniupnpd-nftables (UPnP，默认关闭)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-upnp=y" .config || { echo "MISSING: luci-app-upnp (UPnP 面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_vnstat2=y" .config || { echo "MISSING: vnstat2 (流量统计)"; exit 1; }

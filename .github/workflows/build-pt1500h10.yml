@@ -12,9 +12,9 @@ on:
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-22 晚前移到 71c78e1d（12-22 批量 11 提交：目标目录改名 rtl9617c→taurus——本 config/workflow 已同步迁移；netifd topology 事件修复+conntrack events，处 #22 死机家族路径；mtd spinand 三家新闪存支持；tyfca1 设备修复；pon T-CONT 日志降噪；上游 workflow 可选插件——不影响本仓库）。工具链指纹随 target config 变化，首轮会重建工具链缓存，属预期"
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-24 前移到 b0799c5（12-22 平台加固系列 7 提交 + 12-24 DMA 修复：GPHY/HiSGMII/SerDes 复位加固、WFO/RTNL 竞态、DMA SG 回收与 MIB seqlock、QoS/PIE 与组播/桥接并发、PON/BOSA 大修（dying-gasp/O5 恢复/EPON 加密/OMCI）、桥接 FDB 卸载学习态保护、ace_rx 默认改 0 修 L3QM CPU RX 缓存一致性 + WFO/WAN DeepQ 属性错配——直指大包丢包/性能异常类问题，未上机故全量采纳）"
         required: false
-        default: "71c78e1d"
+        default: "b0799c5"
       config_file:
         description: "配置文件路径"
         required: true
