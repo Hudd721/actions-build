@@ -55,6 +55,7 @@ dns:
   local_ptr_upstreams:
     - 127.0.0.1:54
   upstream_dns:
+    - '[/github.githubassets.com/central.github.com/desktop.githubusercontent.com/camo.githubusercontent.com/github.map.fastly.net/github.global.ssl.fastly.net/gist.github.com/github.io/github.com/api.github.com/raw.githubusercontent.com/user-images.githubusercontent.com/favicons.githubusercontent.com/avatars5.githubusercontent.com/avatars4.githubusercontent.com/avatars3.githubusercontent.com/avatars2.githubusercontent.com/avatars1.githubusercontent.com/avatars0.githubusercontent.com/avatars.githubusercontent.com/codeload.github.com/github-cloud.s3.amazonaws.com/github-com.s3.amazonaws.com/github-production-release-asset-2e65be.s3.amazonaws.com/github-production-user-asset-6210df.s3.amazonaws.com/github-production-repository-file-5c1aeb.s3.amazonaws.com/githubstatus.com/github.community/media.githubusercontent.com/objects.githubusercontent.com/raw.github.com/copilot-proxy.githubusercontent.com/ssh.github.com/githubusercontent.com/release-assets.githubusercontent.com/github-releases.githubusercontent.com/]127.0.0.1:54'
     - '[/lan/]127.0.0.1:54'
     - '[/in-addr.arpa/]127.0.0.1:54'
     - '[/ip6.arpa/]127.0.0.1:54'
@@ -164,7 +165,7 @@ filters:
     url: https://raw.githubusercontent.com/Hudd721/anti-ad-myself/refs/heads/myself/adguardhome_rule.txt
     name: myself
     id: 1781716939
-  - enabled: true
+  - enabled: false
     url: https://raw.hellogithub.com/hosts
     name: hellogithub
     id: 1781716940
@@ -217,7 +218,10 @@ filtering:
   blocking_mode: default
   parental_block_host: family-block.dns.adguard.com
   safebrowsing_block_host: standard-block.dns.adguard.com
-  rewrites: []
+  rewrites:
+    - domain: '*.qzg.112725929.xyz'
+      answer: 192.168.11.22
+      enabled: true
   safe_fs_patterns:
     - /mnt/mmcblk0p27/AdGuardHome/data/userfilters/*
   max_http_size: 256MB
@@ -234,22 +238,44 @@ filtering:
   protection_enabled: true
 clients:
   runtime_sources:
-    whois: true
     arp: true
-    rdns: true
     dhcp: true
     hosts: true
+    rdns: true
+    whois: true
   persistent:
-    - safe_search:
+    - blocked_services:
+        schedule:
+          time_zone: Asia/Shanghai
+        ids: []
+      safe_search:
         enabled: false
-        bing: true
-        duckduckgo: true
-        ecosia: true
-        google: true
-        pixabay: true
-        yandex: true
-        youtube: true
-      blocked_services:
+        bing: false
+        duckduckgo: false
+        ecosia: false
+        google: false
+        pixabay: false
+        yandex: false
+        youtube: false
+      name: JdBook
+      ids:
+        - 192.168.11.12
+        - fd6c:b0f1:8d43:0:4893:b0ba:d0ea:b45e
+      tags:
+        - device_pc
+        - os_windows
+      upstreams: []
+      uid: 01a2a934-6702-79fb-b68e-6099e570f537
+      upstreams_cache_size: 4MB
+      filtering_enabled: false
+      ignore_querylog: false
+      ignore_statistics: false
+      parental_enabled: false
+      safebrowsing_enabled: false
+      upstreams_cache_enabled: true
+      use_global_blocked_services: false
+      use_global_settings: true
+    - blocked_services:
         schedule:
           time_zone: UTC
           sun:
@@ -274,6 +300,15 @@ clients:
             start: 0s
             end: 23h59m
         ids: []
+      safe_search:
+        enabled: false
+        bing: true
+        duckduckgo: true
+        ecosia: true
+        google: true
+        pixabay: true
+        yandex: true
+        youtube: true
       name: LocalHost
       ids:
         - 127.0.0.1
@@ -281,15 +316,106 @@ clients:
       tags: []
       upstreams: []
       uid: 01a10807-196c-7d03-9d4c-4f0798920cc2
-      upstreams_cache_size: 0
-      upstreams_cache_enabled: false
-      use_global_settings: false
+      upstreams_cache_size: 4MB
       filtering_enabled: false
-      parental_enabled: false
-      safebrowsing_enabled: false
-      use_global_blocked_services: true
       ignore_querylog: false
       ignore_statistics: false
+      parental_enabled: false
+      safebrowsing_enabled: false
+      upstreams_cache_enabled: true
+      use_global_blocked_services: true
+      use_global_settings: false
+    - blocked_services:
+        schedule:
+          time_zone: Asia/Shanghai
+        ids: []
+      safe_search:
+        enabled: false
+        bing: false
+        duckduckgo: false
+        ecosia: false
+        google: false
+        pixabay: false
+        yandex: false
+        youtube: false
+      name: OnePlus 3T
+      ids:
+        - 192.168.11.17
+        - fd6c:b0f1:8d43:0:207f:97ef:72db:3574
+      tags: []
+      upstreams: []
+      uid: 01a2b113-8958-7eac-b111-e0c551167206
+      upstreams_cache_size: 4MB
+      filtering_enabled: false
+      ignore_querylog: false
+      ignore_statistics: false
+      parental_enabled: false
+      safebrowsing_enabled: false
+      upstreams_cache_enabled: true
+      use_global_blocked_services: false
+      use_global_settings: true
+    - blocked_services:
+        schedule:
+          time_zone: Asia/Shanghai
+        ids: []
+      safe_search:
+        enabled: false
+        bing: false
+        duckduckgo: false
+        ecosia: false
+        google: false
+        pixabay: false
+        yandex: false
+        youtube: false
+      name: mate40
+      ids:
+        - 192.168.11.16
+        - fd6c:b0f1:8d43:0:dd14:5afa:a8f3:55ac
+      tags:
+        - device_phone
+        - os_android
+      upstreams: []
+      uid: 01a2adaf-cc7c-78aa-b3d3-dd5bf86c8b5e
+      upstreams_cache_size: 4MB
+      filtering_enabled: false
+      ignore_querylog: false
+      ignore_statistics: false
+      parental_enabled: false
+      safebrowsing_enabled: false
+      upstreams_cache_enabled: true
+      use_global_blocked_services: false
+      use_global_settings: true
+    - blocked_services:
+        schedule:
+          time_zone: Asia/Shanghai
+        ids: []
+      safe_search:
+        enabled: false
+        bing: false
+        duckduckgo: false
+        ecosia: false
+        google: false
+        pixabay: false
+        yandex: false
+        youtube: false
+      name: matepad
+      ids:
+        - 192.168.11.13
+        - fd6c:b0f1:8d43:0:dc54:defa:f993:48b7
+      tags:
+        - device_phone
+        - os_android
+      upstreams: []
+      uid: 01a2a935-697f-7ae4-89a8-e25e22d8fe9d
+      upstreams_cache_size: 4MB
+      filtering_enabled: false
+      ignore_querylog: false
+      ignore_statistics: false
+      parental_enabled: false
+      safebrowsing_enabled: false
+      upstreams_cache_enabled: true
+      use_global_blocked_services: false
+      use_global_settings: true
 log:
   file: ""
   max_age: 3

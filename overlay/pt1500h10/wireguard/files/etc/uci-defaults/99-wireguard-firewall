@@ -1,42 +1,46 @@
 #!/bin/sh
-# WireGuard 防火墙规则预置（配合 wireguard 接口 'WG' 使用）
-# 触发时机：全新刷机 / 不保留配置升级后的首次启动；保留配置升级不重复执行
-# 幂等：同名 section 已存在就跳过；改服务端口只需改下面 WG_PORT 一处
+# WireGuard 防火墙规则预置（配合 network 接口 'wireguard' 使用）
+# 2026-12-31 对齐设备实测规则:
+#   - 服务端口 1194 → 59299
+#   - zone 由 WG/WG 改名 wireguard/WireGuard（network 引用小写 wireguard）
+#   - forwarding 归一指向 WireGuard（原设备上旧值引用已不存在的 zone 名）
+#   - 本脚本改为"强制对齐固件基准"式幂等：无条件写入，重复执行结果一致；
+#     并清理旧 WG zone 遗留（保留配置升级场景）
 
-WG_PORT=1194  # WireGuard 服务监听端口（如与实际不符，编译前告诉我改这里）
+WG_PORT=59299  # WireGuard 服务监听端口（如与实际不符，编译前改这一处）
+
+# 清理旧版 zone 遗留（旧 section 名 'WG' / zone name 'WG'）
+if uci -q get firewall.WG >/dev/null 2>&1; then
+        uci -q delete firewall.WG
+        logger -t uci-defaults "removed legacy firewall zone 'WG' (superseded by 'WireGuard')"
+fi
 
 # 1) WG zone：三向 ACCEPT + masq + mtu_fix
-if ! uci -q get firewall.WG >/dev/null 2>&1; then
-	uci -q set firewall.WG=zone
-	uci -q set firewall.WG.name='WG'
-	uci -q set firewall.WG.input='ACCEPT'
-	uci -q set firewall.WG.output='ACCEPT'
-	uci -q set firewall.WG.forward='ACCEPT'
-	uci -q set firewall.WG.masq='1'
-	uci -q set firewall.WG.mtu_fix='1'
-	uci -q add_list firewall.WG.network='WG'
-fi
+uci -q set firewall.wireguard=zone
+uci -q set firewall.wireguard.name='WireGuard'
+uci -q set firewall.wireguard.input='ACCEPT'
+uci -q set firewall.wireguard.output='ACCEPT'
+uci -q set firewall.wireguard.forward='ACCEPT'
+uci -q set firewall.wireguard.masq='1'
+uci -q set firewall.wireguard.mtu_fix='1'
+uci -q add_list firewall.wireguard.network='wireguard'
 
 # 2) WG <-> lan 双向转发
-if ! uci -q get firewall.wg_fwd_lan >/dev/null 2>&1; then
-	uci -q set firewall.wg_fwd_lan=forwarding
-	uci -q set firewall.wg_fwd_lan.src='WG'
-	uci -q set firewall.wg_fwd_lan.dest='lan'
-fi
-if ! uci -q get firewall.lan_fwd_wg >/dev/null 2>&1; then
-	uci -q set firewall.lan_fwd_wg=forwarding
-	uci -q set firewall.lan_fwd_wg.src='lan'
-	uci -q set firewall.lan_fwd_wg.dest='WG'
-fi
+uci -q set firewall.wg_fwd_lan=forwarding
+uci -q set firewall.wg_fwd_lan.src='WireGuard'
+uci -q set firewall.wg_fwd_lan.dest='lan'
+
+uci -q set firewall.lan_fwd_wg=forwarding
+uci -q set firewall.lan_fwd_wg.src='lan'
+uci -q set firewall.lan_fwd_wg.dest='WireGuard'
 
 # 3) WAN 入站放行 WireGuard 服务端口（UDP）
-if ! uci -q get firewall.wg_allow_server >/dev/null 2>&1; then
-	uci -q set firewall.wg_allow_server=rule
-	uci -q set firewall.wg_allow_server.name='Allow-WireGuard-Server'
-	uci -q add_list firewall.wg_allow_server.proto='udp'
-	uci -q set firewall.wg_allow_server.target='ACCEPT'
-	uci -q set firewall.wg_allow_server.dest_port="$WG_PORT"
-	uci -q set firewall.wg_allow_server.src='wan'
-fi
+uci -q set firewall.wg_allow_server=rule
+uci -q set firewall.wg_allow_server.name='Allow-WireGuard-VPN'
+uci -q add_list firewall.wg_allow_server.proto='udp'
+uci -q set firewall.wg_allow_server.target='ACCEPT'
+uci -q set firewall.wg_allow_server.dest_port="$WG_PORT"
+uci -q set firewall.wg_allow_server.src='wan'
+uci -q set firewall.wg_allow_server.enabled='1'
 
 uci -q commit firewall

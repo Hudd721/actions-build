@@ -16,6 +16,9 @@ uci -q set network.lan.ipaddr='192.168.11.1'
 uci -q set network.lan.netmask='255.255.255.0'
 uci -q set dhcp.lan.start='11'
 uci -q set dhcp.lan.limit='90'
+# ULA 前缀：与 adguardhome.yaml 的 clients v6 id 配套（固定例外按此
+# 前缀匹配），两者必须同时生效（2026-12-27 换段）
+uci -q set network.globals.ula_prefix='fd6c:b0f1:8d43::/48'
 uci -q commit network
 
 # dnsmasq 让出 53 端口给 AdGuardHome，自己退守 54（继续负责 DHCP 和本地域名）

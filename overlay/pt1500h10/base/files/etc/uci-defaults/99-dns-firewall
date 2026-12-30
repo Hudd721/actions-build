@@ -4,13 +4,15 @@
 #   2) 拒绝 DoT/DoQ（853）外连，防加密 DNS 绕过
 #   3) 拒绝常见 HttpDNS 服务商 IP（阿里/腾讯/字节等）
 # 首次启动（含不保留配置升级）自动应用；section 已存在则跳过，不会重复写入
+# 2026-12-31 对齐设备实测规则: intercept 更名 -53Port; DoT/DoQ 更名
+#   Block-DoT&DoQ + family=any + 去除 src_ip 限定(全 lan 生效)
 
 # 1) DNS 劫持（DNAT 到本机，不限定源 IP：LuCI 后台对 redirect 携带
 #    list src_ip 兼容差，会渲染报错，故劫持规则只按 lan 域生效）
 if ! uci -q get firewall.intercept_dns >/dev/null 2>&1; then
 	uci -q set firewall.intercept_dns=redirect
 	uci -q set firewall.intercept_dns.target='DNAT'
-	uci -q set firewall.intercept_dns.name='Intercept-DNS'
+        uci -q set firewall.intercept_dns.name='Intercept-DNS-53Port'
 	uci -q set firewall.intercept_dns.family='any'
 	uci -q add_list firewall.intercept_dns.proto='tcp'
 	uci -q add_list firewall.intercept_dns.proto='udp'
@@ -22,15 +24,15 @@ fi
 # 2) 封锁 DoT/DoQ（853）
 if ! uci -q get firewall.block_dot_doq >/dev/null 2>&1; then
 	uci -q set firewall.block_dot_doq=rule
-	uci -q set firewall.block_dot_doq.name='Block-DoT-DoQ'
+        uci -q set firewall.block_dot_doq.name='Block-DoT&DoQ'
+        uci -q set firewall.block_dot_doq.family='any'
 	uci -q set firewall.block_dot_doq.src='lan'
 	uci -q set firewall.block_dot_doq.dest='wan'
 	uci -q add_list firewall.block_dot_doq.proto='tcp'
 	uci -q add_list firewall.block_dot_doq.proto='udp'
 	uci -q set firewall.block_dot_doq.dest_port='853'
 	uci -q set firewall.block_dot_doq.target='REJECT'
-	uci -q set firewall.block_dot_doq.enabled='1'
-	uci -q add_list firewall.block_dot_doq.src_ip='192.168.11.10-192.168.11.254'
+        uci -q set firewall.block_dot_doq.enabled='1'
 fi
 
 # 3) 封锁 HttpDNS（阿里/腾讯/字节等常见服务商 IP）
