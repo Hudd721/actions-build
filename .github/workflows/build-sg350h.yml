@@ -12,9 +12,9 @@ on:
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-31 钉到 master 线 f7d86505（自 3a27a3e 约 145 提交：zmesh AC 完整落地——独立AC模式/中兴从节点RoomPON配对/无线回程/TPDS与漫游修复；sqm-npu v6.1 硬件L4S；内核 7.3.9→7.3.10；zx279133 PON GEM/T-CONT 清理、Wi-Fi硬件桥、SEC 加密环满排队；PPPoE WAN 端口角色与 IPv6 校验和修复；NTP/dropbear 加固；新机型潮不进本固件）"
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-31 钉到 master 线 3959358（SR1010/SR7420 NNP offload + RTL8372N DSA，对 PON ONU 无直接影响）（自 3a27a3e 约 145 提交：zmesh AC 完整落地——独立AC模式/中兴从节点RoomPON配对/无线回程/TPDS与漫游修复；sqm-npu v6.1 硬件L4S；内核 7.3.9→7.3.10；zx279133 PON GEM/T-CONT 清理、Wi-Fi硬件桥、SEC 加密环满排队；PPPoE WAN 端口角色与 IPv6 校验和修复；NTP/dropbear 加固；新机型潮不进本固件）"
         required: false
-        default: "f7d86505"
+        default: "3959358"
       config_file:
         description: "配置文件路径"
         required: true
@@ -93,7 +93,7 @@ jobs:
         run: |
           REPO="${{ inputs.source_repo || 'fxfall/ZWRT' }}"
           BRANCH="${{ inputs.source_branch || 'next' }}"
-          PIN="${{ inputs.source_commit || 'f7d86505' }}"
+          PIN="${{ inputs.source_commit || '3959358' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
           if [ -n "$PIN" ]; then
             # GitHub 拒绝按任意历史 SHA 拉取，自适应加深直到 PIN 可达（与 pt1500 同规则）
