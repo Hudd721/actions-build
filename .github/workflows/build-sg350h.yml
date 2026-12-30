@@ -8,13 +8,13 @@ on:
         required: true
         default: "fxfall/ZWRT"
       source_branch:
-        description: "源码分支"
+        description: "源码分支（⚠ 2026-12-30 上游重构：next 已删除，仅剩 master=nnp 线；\n        原	next 线 12 月底修复未见于 master，重构意图待作者说明）"
         required: true
-        default: "next"
+        default: "master"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-24 前移到 d8a351989（自 3a27a3e 约 145 提交：zmesh AC 完整落地——独立AC模式/中兴从节点RoomPON配对/无线回程/TPDS与漫游修复；sqm-npu v6.1 硬件L4S；内核 7.3.9→7.3.10；zx279133 PON GEM/T-CONT 清理、Wi-Fi硬件桥、SEC 加密环满排队；PPPoE WAN 端口角色与 IPv6 校验和修复；NTP/dropbear 加固；新机型潮不进本固件）"
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-31 钉到 master 线 f7d86505（自 3a27a3e 约 145 提交：zmesh AC 完整落地——独立AC模式/中兴从节点RoomPON配对/无线回程/TPDS与漫游修复；sqm-npu v6.1 硬件L4S；内核 7.3.9→7.3.10；zx279133 PON GEM/T-CONT 清理、Wi-Fi硬件桥、SEC 加密环满排队；PPPoE WAN 端口角色与 IPv6 校验和修复；NTP/dropbear 加固；新机型潮不进本固件）"
         required: false
-        default: "d8a351989"
+        default: "f7d86505"
       config_file:
         description: "配置文件路径"
         required: true
@@ -38,12 +38,7 @@ on:
   # 每周日 20:00 UTC（北京时间周一凌晨 4 点）自动跟踪上游并编译，需要时取消注释：
   # schedule:
   #   - cron: "0 20 * * 0"
-  push:
-    branches: [master, main]
-    paths:
-      - "configs/sg350h.config"
-      - "overlay/sg350h/**"
-      - ".github/workflows/build-sg350h.yml"
+  # push 自动触发已移除（2026-12-25）：上传文件曾自动开跑，且 push 事件拿不到输入值会退回旧备用钉，产出旧版 release 造成混淆（r44/55 事故根因）
 
 permissions:
   contents: write
@@ -98,7 +93,7 @@ jobs:
         run: |
           REPO="${{ inputs.source_repo || 'fxfall/ZWRT' }}"
           BRANCH="${{ inputs.source_branch || 'next' }}"
-          PIN="${{ inputs.source_commit || '3a27a3e' }}"
+          PIN="${{ inputs.source_commit || 'f7d86505' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
           if [ -n "$PIN" ]; then
             # GitHub 拒绝按任意历史 SHA 拉取，自适应加深直到 PIN 可达（与 pt1500 同规则）
@@ -113,6 +108,10 @@ jobs:
               || { echo "ERROR: $PIN 不在 $BRANCH 近期历史中，请更新 source_commit 输入"; exit 1; }
             git -C zwrt checkout -q --detach "$PIN"
           fi
+          # 机型守卫：master 线机型定义在 target/linux/zte/image/pon-onus.mk
+          grep -q "Device/star_sg350h" zwrt/target/linux/zte/image/pon-onus.mk \
+            || { echo "ERROR: master 线未找到 star_sg350h 机型定义，上游结构可能再次变动"; exit 1; }
+          echo "[OK] star_sg350h 机型定义存在"
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
@@ -245,11 +244,11 @@ jobs:
           find zwrt/files -type f 2>/dev/null | sort
 
       # DDNS-Go Plan B：官方预编译二进制（v6.18.3，2026-12-21 查证资产存在），
-      # 管理 Web 在 :9876，首次启动浏览器进入设置；配置持久化 /etc/ddns-go/
-      # ddns-go Plan B 注入：逻辑单一来源 .github/scripts/inject-ddnsgo.sh
-      # （下载/校验/init/目录保障集中维护，避免双工作流漂移）
-      - name: Inject prebuilt ddns-go (official binary, no Go build)
-        run: bash .github/scripts/inject-ddnsgo.sh zwrt
+      # ddns-go 注入已停用（2026-12-25 决策：DDNS 收敛为 ddns-scripts）
+      # 理由：功能与 ddns-scripts 重复，15MB 常驻 vs ≈0；Cloudflare 等 96 家
+      # 服务商 ddns-scripts 官方配置档全覆盖。如需回滚：取消下行注释即可
+      # - name: Inject prebuilt ddns-go (official binary, no Go build)
+      #   run: bash .github/scripts/inject-ddnsgo.sh zwrt
 
       # ADG 同走 Plan B：与 pt1500 同一共享脚本，彻底绕开 go-mod-cache 病根
       - name: Inject prebuilt AdGuardHome (official binary, no Go build)
@@ -319,7 +318,7 @@ jobs:
           - DNS: AdGuard Home 接管 53 端口 (dnsmasq 退守 54), 管理页 :3000, admin
           - 配置: /etc/adguardhome/adguardhome.yaml 已预置, work_dir 持久化, 内存上限 128MiB
           - OTA: LuCI 固件升级插件目标仓库改为 Hudd721/actions-build 即可在线升级
-          - DDNS-Go: 官方预编译二进制 v6.18.3 (Plan B, 不编译 Go), 管理页 :9876, 配置 /etc/ddns-go/
+          - DDNS: 无（交换机设备不需要；ddns-go 注入已于 2026-12-25 停用）
           - WOL: wolultra（etherwake 引擎 + 每客户端定时唤醒, 中文包齐）
           - UPnP: miniupnpd + luci-app-upnp, 服务默认关闭（LuCI 服务→UPnP 手动启用才生效）
           - 流量统计: vnStat2 + luci-app-vnstat2 (中文包已启用, 数据库迁移 /etc/vnstat 持久化, 监控 br-lan + WAN)
