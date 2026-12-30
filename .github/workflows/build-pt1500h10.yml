@@ -1,76 +1,54 @@
-name: Build PT1500-H10 (crysister/rtl9617c-immortalwrt)
+name: ImmortalWrt Cloud Build - PT1500-H10 (LuCI + WireGuard + AdGuard Home)
+
+# ============================================================
+# 基线固定: crysister/rtl9617c-immortalwrt @ 0d78d9f
+#   (2026-12-31 复查记录; 含 #46 五连修 / lyq1996 FT 安全修 /
+#    OpenONU pe-atu-shadow DTS 前瞻修复 / CI MosDNS 冲突修复)
+# 换基线只改下方 env 的 UPSTREAM_REF, 其余不动。
+# AGH yaml 为 2026-12-27 审过的新版(45域名 GitHub 定向规则 +
+#   ip6.arpa 本地解析), ULA 与其 clients v6 id 必须同时生效。
+# 注意: 本文件含 AGH bcrypt/私有信息, 仓库若公开请自担(已知悉)。
+# ============================================================
 
 on:
-  workflow_dispatch:
-    inputs:
-      source_repo:
-        description: "源码仓库"
-        required: true
-        default: "crysister/rtl9617c-immortalwrt"
-      source_branch:
-        description: "源码分支"
-        required: true
-        default: "master"
-      source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-24 前移到 b0799c5（12-22 平台加固系列 7 提交 + 12-24 DMA 修复：GPHY/HiSGMII/SerDes 复位加固、WFO/RTNL 竞态、DMA SG 回收与 MIB seqlock、QoS/PIE 与组播/桥接并发、PON/BOSA 大修（dying-gasp/O5 恢复/EPON 加密/OMCI）、桥接 FDB 卸载学习态保护、ace_rx 默认改 0 修 L3QM CPU RX 缓存一致性 + WFO/WAN DeepQ 属性错配——直指大包丢包/性能异常类问题，未上机故全量采纳）"
-        required: false
-        default: "b0799c5"
-      config_file:
-        description: "配置文件路径"
-        required: true
-        default: "configs/pt1500h10.config"
-      enable_ccache:
-        description: "启用 ccache + dl 缓存加速"
-        type: boolean
-        default: true
-      enable_toolchain_cache:
-        description: "启用工具链缓存（指纹不变时跳过工具链编译，省 20~40 分钟）"
-        type: boolean
-        default: true
-      overlay_modules:
-        description: "要打包进固件的 overlay 配置模块（逗号分隔，见 overlay/pt1500h10/ 目录）"
-        required: true
-        default: "base,adguardhome,wireguard"
-      housekeeping:
-        description: "清理旧 workflow runs 与本设备旧 release（保留最新 5 个，按 pt1500h10- 前缀隔离，不碰另一台设备）。默认关：release 是刷机回滚档案，只在确认不需要旧版本回滚时勾选"
-        type: boolean
-        default: false
-      all_kmods:
-        description: "同时编译全部 kmod 并打包（自建 kmod 软件源用，编译时间显著增加）"
-        type: boolean
-        default: false
-  # 每周日 20:00 UTC 自动跟踪上游并编译，需要时取消注释：
-  # schedule:
-  #   - cron: "0 20 * * 0"
   push:
-    branches: [master, main]
+    branches:
+      - master
     paths:
-      - "configs/pt1500h10.config"
-      - "overlay/pt1500h10/**"
-      - ".github/workflows/build-pt1500h10.yml"
+      - '.github/workflows/pt1500h10-cloud-build.yml'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-pt1500h10
+  group: pt1500h10-cloud-build
   cancel-in-progress: false
 
 jobs:
   build:
+    env:
+      UPSTREAM_REPO: https://github.com/crysister/rtl9617c-immortalwrt.git
+      UPSTREAM_REF: 0d78d9f6bc34356bd9387fb9bc8a23845d0d7b03
     name: Build youhua_pt1500_h10_2p5g firmware
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 350
 
-    env:
-      DEVICE: pt1500h10
-      CCACHE_COMPILERCHECK: content
-      CCACHE_SLOPPINESS: file_macro,locale,time_macros
-      CCACHE_MAXSIZE: 4G
-
     steps:
-      - name: Checkout config repo (actions-build)
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Pin upstream baseline
+        run: |
+          git remote add upstream "${UPSTREAM_REPO}"
+          git fetch --depth=1 upstream "${UPSTREAM_REF}"
+          git checkout --detach FETCH_HEAD
+          ACTUAL="$(git rev-parse HEAD)"
+          case "${ACTUAL}" in
+            "${UPSTREAM_REF}"*) echo "基线匹配: ${ACTUAL}" ;;
+            *) echo "::error::检出 ${ACTUAL} 与预期 ${UPSTREAM_REF} 不符"; exit 1 ;;
+          esac
+          git log -1 --format="基线提交: %h %s (%ci)"
 
       - name: Free up disk space
         run: |
@@ -99,50 +77,25 @@ jobs:
           rustup target add aarch64-unknown-linux-musl
           rustup target list --installed
 
-      - name: Clone upstream source
-        id: src
-        run: |
-          REPO="${{ inputs.source_repo || 'crysister/rtl9617c-immortalwrt' }}"
-          BRANCH="${{ inputs.source_branch || 'master' }}"
-          PIN="${{ inputs.source_commit || '71c78e1d' }}"
-          git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" src
-          if [ -n "$PIN" ]; then
-            # GitHub 拒绝按任意历史 SHA 拉取（只允许分支/tag 尖端，实测复现
-            # "couldn't find remote ref"），改用自适应加深：向历史回溯直到 PIN 可达
-            echo "钉住源码到 commit: $PIN（浅历史自适应加深）"
-            DEPTH=8
-            for _ in 1 2 3 4 5 6; do
-              git -C src cat-file -e "$PIN^{commit}" 2>/dev/null && break
-              git -C src fetch -q --deepen=$DEPTH origin "$BRANCH" || true
-              DEPTH=$((DEPTH * 2))
-            done
-            git -C src cat-file -e "$PIN^{commit}" 2>/dev/null \
-              || { echo "ERROR: $PIN 不在 $BRANCH 近期历史中（上游可能重写过历史），请更新 source_commit 输入"; exit 1; }
-            git -C src checkout -q --detach "$PIN"
-          fi
-          SHA=$(git -C src rev-parse --short HEAD)
-          DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
-          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
-          echo "repo=${REPO}@${BRANCH}" >> "$GITHUB_OUTPUT"
-          echo "tag=pt1500h10-${DATE}-${SHA}-r${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-
       # =========================================================
       # 工具链指纹：tools/ + toolchain/ + 目标平台定义的文件级哈希。
-      # 指纹不变 → 命中缓存跳过 tools+工具链编译；
+      # 指纹不变 → 命中缓存跳过 tools+工具链编译（省 20~40 分钟）；
       # 指纹变化（升级源码/内核版本）→ 未命中 → 正常编译并回写新缓存。
-      # 刻意排除 files-*/ patches-*/ dts/ 等纯内核内容：
-      # 内核驱动修改不该触发工具链重编（内核头文件来自 linux tarball 版本）。
       # =========================================================
       - name: Compute toolchain fingerprint
         id: tc
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_toolchain_cache }}
-        working-directory: src
         run: |
+          # 只纳入真正决定工具链的路径：
+          #   tools/ toolchain/        工具链源码与补丁
+          #   target Makefile/config   GCC/libc/binutils 版本来源
+          #   include/                 kernel-version.mk 等全局定义
+          # 刻意排除 files-6.18/ patches-6.18/ dts/ 等纯内核内容：
+          # 内核驱动修改不该触发工具链重编（内核头文件来自 linux tarball 版本）。
           FP="$(
             {
               find tools toolchain include -type f -print0 2>/dev/null \
                 | LC_ALL=C sort -z | xargs -0 md5sum 2>/dev/null
-              for f in target/linux/taurus/Makefile target/linux/taurus/config-*; do
+              for f in target/linux/rtl9617c/Makefile target/linux/rtl9617c/config-*; do
                 [ -f "$f" ] && md5sum "$f"
               done
             } | md5sum | cut -c1-16
@@ -150,29 +103,31 @@ jobs:
           echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
           echo "工具链指纹: ${FP}"
 
-      # 四块缺一不可（只恢复 staging_dir 而没有 build_dir/host 的戳记时，
-      # make 会重编全部 tools 进而把工具链判为过期 → "假命中"白烧 40 分钟）：
-      #   staging_dir/host / staging_dir/toolchain-* / build_dir/toolchain-* / build_dir/host
       - name: Restore toolchain cache
         id: tc_cache
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_toolchain_cache }}
         uses: actions/cache/restore@v5
         with:
+          # 四块缺一不可：
+          #   staging_dir/host       tools/ 的编译结果 + 戳记
+          #   staging_dir/toolchain- 交叉工具链本体 + .gcc_final_installed 戳
+          #   build_dir/toolchain-   工具链中间产物（含 .built 戳记）
+          #   build_dir/host         tools 编译目录（含 .built 戳记）
+          # 只恢复 staging_dir 而没有 build_dir/host 的戳记时，make 会
+          # 重编全部 tools，进而把工具链也判为过期 → "假命中"白烧 40 分钟。
           path: |
-            src/staging_dir/host
-            src/staging_dir/toolchain-*
-            src/build_dir/toolchain-*
-            src/build_dir/host
-          key: pt1500-toolchain-v1-${{ steps.tc.outputs.fingerprint }}
+            staging_dir/host
+            staging_dir/toolchain-*
+            build_dir/toolchain-*
+            build_dir/host
+          key: toolchain-v1-${{ steps.tc.outputs.fingerprint }}
           # 刻意不配 restore-keys 前缀兜底：指纹不同 = 工具链确实变了，
           # 复用旧戳记会导致产物错乱，宁可全量重编。
 
-      # 源码是本次刚 clone 的（mtime=现在），缓存里的戳记是几天前，
+      # 源码是本次刚 checkout 的（mtime=现在），缓存里的戳记是几天前，
       # make 按 "prereq 比 target 新就重编" 会全部重编。分两批 touch：
       #   普通文件 → 现在；戳记 → 未来（now+6h），掐断 prepared 链条。
       - name: Fix cache timestamps
         if: steps.tc_cache.outputs.cache-matched-key != ''
-        working-directory: src
         run: |
           DIRS="staging_dir/host build_dir/host"
           for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
@@ -193,61 +148,18 @@ jobs:
             [ -e "$f" ] && touch -h -d "$FUT" "$f" || true
           done
 
-      # 必须在 clone 之后恢复缓存。ccache 与 dl 拆成两个独立缓存：
-      # dl 缓存一旦被污染（如 go-mod-cache 下载不完整导致 Go 包编译
-      # 报 "no required module provides package .../internal/xsocket"），
-      # 把 dl key 的 v2 改成 v3 即可丢弃坏缓存重下，ccache 不受影响。
-      - name: Restore ccache
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-        uses: actions/cache@v4
-        with:
-          path: src/.ccache
-          key: zwrt-ccache-pt1500h10-${{ hashFiles('configs/pt1500h10.config') }}-${{ github.run_id }}
-          restore-keys: |
-            zwrt-ccache-pt1500h10-${{ hashFiles('configs/pt1500h10.config') }}-
-            zwrt-ccache-pt1500h10-
-
-      - name: Restore dl cache
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-        uses: actions/cache/restore@v4
-        with:
-          path: src/dl
-          # v3：v2 缓存被 12-19/20 两次失败构建污染（ADG 1.0.2 新依赖在 go-mod-cache
-          # 里解压残缺，internal 包缺失），升版本号强制重建干净的模块缓存
-          key: zwrt-dl-pt1500h10-v4-${{ github.run_id }}
-          restore-keys: |
-            zwrt-dl-pt1500h10-v4-
+          echo "tools 戳记: $(ls staging_dir/host/stamp/.tools_compile_* 2>/dev/null | wc -l) 个"
+          echo "工具链完成戳: $(ls staging_dir/toolchain-*/stamp/.gcc_final_installed 2>/dev/null | wc -l) 个"
 
       - name: Update & install feeds
-        working-directory: src
         run: |
-          # 内嵌 VIKINGYFY 两应用（v24：feed 方式触发 scripts/feeds 静默 exit 1，
-          # 改用 vantage 同款内嵌模式——package/ 树内嵌包天然优先于同名 feed 包，
-          # miniupnpd 内嵌版(20261222+租期补丁)自动压过 packages feed 的 2.3.11）
-          # 注：GitHub 拒绝按历史 SHA 拉取，checkout 仅在 SHA==tip 时生效，
-          #     上游前进后沿用最新（ wolultra/miniupnpd 均为活跃维护的独立应用，漂移风险低）
-          git clone -q --depth=1 https://github.com/VIKINGYFY/packages.git /tmp/vk-src
-          (cd /tmp/vk-src && git checkout -q c7ccfed34777) \
-            || echo "[warn] VIKINGYFY 已前进到 $(git -C /tmp/vk-src rev-parse --short HEAD)，编译沿用最新"
-          rm -rf package/luci-app-wolultra package/miniupnpd
-          cp -a /tmp/vk-src/luci-app-wolultra package/
-          cp -a /tmp/vk-src/miniupnpd package/
-          # 内嵌 Vantage 主题（configs/pt1500h10.config：luci-theme-argon → vantage）
-          # 注：GitHub 拒绝按历史 SHA 拉取，下面 checkout 仅在 SHA==tip 时生效；
-          #     上游前进后如需钉旧版，把 clone 换成带 --unshallow 的方式
-          git clone -q --depth=1 https://github.com/anothaDev/luci-theme-vantage.git /tmp/vantage-src
-          (cd /tmp/vantage-src && git checkout -q f2162350bb) \
-            || echo "[warn] vantage 已前进到 $(git -C /tmp/vantage-src rev-parse --short HEAD)，编译沿用最新"
-          rm -rf package/luci-theme-vantage && mkdir -p package/luci-theme-vantage
-          cp -a /tmp/vantage-src/luci-theme-vantage/. package/luci-theme-vantage/
-
           ./scripts/feeds update -a
           if [ -f feeds/rtl9617c/.gitmodules ]; then
             (cd feeds/rtl9617c && git submodule update --init --recursive)
           fi
           ./scripts/feeds install -a
-          # 锁定 multiwan 到已确认版本 d237b16（crysister/luci-app-rtl9617c-multiwan，
-          # 防止 feed 子模块指针漂移导致不可复现编译；需要更新时改这一行 SHA）
+          # 锁定 multiwan 到已确认版本 d237b16（crysister/luci-app-rtl9617c-multiwan main 当前 tip，
+          # 防止 feed 子模块指针漂移导致不可复现编译）
           (cd feeds/rtl9617c/luci-app-rtl9617c-multiwan 2>/dev/null && \
             git checkout d237b16cfb9416c730ef3a2e7e8c3a6c462c7bfe) || true
           # LuCI 首页温度与硬件熵源补丁（feed 作者提供，幂等）
@@ -255,110 +167,599 @@ jobs:
             ./feeds/rtl9617c/apply-luci-patches.sh "$(pwd)" || true
           fi
 
-      - name: Apply .config
-        env:
-          CONFIG_FILE: ${{ inputs.config_file || 'configs/pt1500h10.config' }}
-          ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-          ALL_KMODS: ${{ inputs.all_kmods || false }}
+      - name: Generate .config (full feature set)
         run: |
-          cp "${CONFIG_FILE}" src/.config
-          if [ "${ENABLE_CCACHE}" = "true" ]; then
-            printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> src/.config
-          fi
-          if [ "${ALL_KMODS}" = "true" ]; then
-            echo "CONFIG_ALL_KMODS=y" >> src/.config
-          fi
-          cd src
+          printf '%s\n' \
+            'CONFIG_TARGET_rtl9617c=y' \
+            'CONFIG_TARGET_rtl9617c_generic=y' \
+            'CONFIG_TARGET_rtl9617c_generic_DEVICE_youhua_pt1500_h10_2p5g=y' \
+            'CONFIG_BUILD_PATENTED=y' \
+            'CONFIG_PACKAGE_luci=y' \
+            'CONFIG_PACKAGE_luci-theme-argon=y' \
+            'CONFIG_LUCI_LANG_zh_Hans=y' \
+            'CONFIG_PACKAGE_autocore=y' \
+            'CONFIG_PACKAGE_luci-app-cpufreq=y' \
+            'CONFIG_PACKAGE_block-mount=y' \
+            'CONFIG_PACKAGE_kmod-nf-nathelper=y' \
+            'CONFIG_PACKAGE_default-settings=y' \
+            'CONFIG_PACKAGE_luci-proto-ppp=y' \
+            'CONFIG_PACKAGE_luci-proto-ipv6=y' \
+            'CONFIG_PACKAGE_luci-app-rtl9617c-pon=y' \
+            'CONFIG_PACKAGE_luci-app-rtl9617c-qos-v2=y' \
+            'CONFIG_PACKAGE_luci-app-rtl9617c-pe=y' \
+            'CONFIG_PACKAGE_luci-app-rtl9617c-fxs=y' \
+            'CONFIG_PACKAGE_luci-app-rtl9617c-iptv-v2=y' \
+            'CONFIG_PACKAGE_luci-app-rtl9617c-multiwan=y' \
+            'CONFIG_PACKAGE_luci-i18n-rtl9617c-multiwan-zh-cn=y' \
+            'CONFIG_PACKAGE_rtp2httpd=y' \
+            'CONFIG_PACKAGE_luci-app-rtp2httpd=y' \
+            'CONFIG_PACKAGE_luci-i18n-rtp2httpd-zh-hans=y' \
+            'CONFIG_PACKAGE_kmod-nft-tproxy=y' \
+            'CONFIG_PACKAGE_kmod-nft-socket=y' \
+            'CONFIG_PACKAGE_kmod-tun=y' \
+            'CONFIG_PACKAGE_kmod-inet-diag=y' \
+            'CONFIG_PACKAGE_kmod-netlink-diag=y' \
+            'CONFIG_PACKAGE_kmod-tcp-bbr=y' \
+            'CONFIG_PACKAGE_kmod-sched-cake=y' \
+            'CONFIG_PACKAGE_conntrack=y' \
+            'CONFIG_PACKAGE_iperf3=y' \
+            'CONFIG_PACKAGE_ethtool=y' \
+            'CONFIG_PACKAGE_ip-full=y' \
+            'CONFIG_PACKAGE_tc=y' \
+            'CONFIG_PACKAGE_curl=y' \
+            'CONFIG_PACKAGE_wget-ssl=y' \
+            'CONFIG_PACKAGE_mtr=y' \
+            'CONFIG_PACKAGE_socat=y' \
+            'CONFIG_PACKAGE_htop=y' \
+            'CONFIG_PACKAGE_openssl-util=y' \
+            'CONFIG_PACKAGE_zoneinfo-asia=y' \
+            'CONFIG_PACKAGE_wireguard-tools=y' \
+            'CONFIG_PACKAGE_kmod-wireguard=y' \
+            'CONFIG_PACKAGE_luci-proto-wireguard=y' \
+            'CONFIG_PACKAGE_adguardhome=y' \
+            'CONFIG_PACKAGE_luci-app-adguardhome=y' \
+            > .config
           make defconfig
-          echo "=== 关键配置校验 ==="
-          grep -q "^CONFIG_TARGET_taurus_generic_DEVICE_youhua_pt1500_h10_2p5g=y" .config || { echo "MISSING: device profile"; exit 1; }
+          echo "=== Key config verification ==="
+          grep -q "^CONFIG_TARGET_rtl9617c_generic_DEVICE_youhua_pt1500_h10_2p5g=y" .config || { echo "MISSING: device profile"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci=y" .config || { echo "MISSING: luci"; exit 1; }
           grep -q "^CONFIG_PACKAGE_uhttpd=y" .config || { echo "MISSING: uhttpd (web server)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-base=y" .config || { echo "MISSING: luci-base"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-firewall=y" .config || { echo "MISSING: luci-app-firewall"; exit 1; }
-          grep -q "^CONFIG_LUCI_LANG_zh_Hans=y" .config || { echo "MISSING: CONFIG_LUCI_LANG_zh_Hans (中文语言包伞开关)"; exit 1; }
-          # 伞开关生效确认 + 无自动钩子的手写 i18n 插件（multiwan/iptv-v2）显式行确认
-          grep -q "^CONFIG_PACKAGE_luci-i18n-base-zh-cn=y" .config || { echo "MISSING: luci-i18n-base-zh-cn (伞开关未生效)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-i18n-rtl9617c-multiwan-zh-cn=y" .config || { echo "MISSING: luci-i18n-rtl9617c-multiwan-zh-cn (多WAN中文包)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-i18n-rtl9617c-iptv-v2-zh-cn=y" .config || { echo "MISSING: luci-i18n-rtl9617c-iptv-v2-zh-cn (IPTV中文包,作者包定义无自动钩子)"; exit 1; }
+          grep -q "^CONFIG_LUCI_LANG_zh_Hans=y" .config || { echo "MISSING: CONFIG_LUCI_LANG_zh_Hans (中文语言包总开关)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-pon=y" .config || { echo "MISSING: luci-app-rtl9617c-pon (PON 管理面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-qos-v2=y" .config || { echo "MISSING: luci-app-rtl9617c-qos-v2 (QoS 面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-pe=y" .config || { echo "MISSING: luci-app-rtl9617c-pe (PE 卸载引擎面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-fxs=y" .config || { echo "MISSING: luci-app-rtl9617c-fxs (电话口面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-multiwan=y" .config || { echo "MISSING: luci-app-rtl9617c-multiwan (多WAN面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-i18n-rtl9617c-multiwan-zh-cn=y" .config || { echo "MISSING: luci-i18n-rtl9617c-multiwan-zh-cn (多WAN中文包)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_rtp2httpd=y" .config || { echo "MISSING: rtp2httpd (IPTV组播转单播)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-rtp2httpd=y" .config || { echo "MISSING: luci-app-rtp2httpd (rtp2httpd面板)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-i18n-rtp2httpd-zh-hans=y" .config || { echo "MISSING: luci-i18n-rtp2httpd-zh-hans (rtp2httpd中文包)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_wireguard-tools=y" .config || { echo "MISSING: wireguard-tools"; exit 1; }
           grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config || { echo "MISSING: kmod-wireguard"; exit 1; }
-          grep -q "^# CONFIG_PACKAGE_adguardhome is not set" .config || { echo "MISSING: adguardhome 应禁用（Plan B 预编译二进制注入）"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_etherwake=y" .config || { echo "MISSING: etherwake (WOL)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-wolultra=y" .config || { echo "MISSING: luci-app-wolultra (WOL 面板)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_miniupnpd-nftables=y" .config || { echo "MISSING: miniupnpd-nftables (UPnP，默认关闭)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-upnp=y" .config || { echo "MISSING: luci-app-upnp (UPnP 面板)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_vnstat2=y" .config || { echo "MISSING: vnstat2 (流量统计)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-vnstat2=y" .config || { echo "MISSING: luci-app-vnstat2 (流量统计面板)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-i18n-wolultra-zh-cn=y" .config || { echo "MISSING: luci-i18n-wolultra-zh-cn (WOL 中文包)"; exit 1; }
-          echo "[OK] 机型 + LuCI 中文 + RTL9617C 面板 + WireGuard + ADG/ddns-go 预编译版 + WOL 配置校验通过"
+          grep -q "^CONFIG_PACKAGE_luci-proto-wireguard=y" .config || { echo "MISSING: luci-proto-wireguard"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_adguardhome=y" .config || { echo "MISSING: adguardhome"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-adguardhome=y" .config || { echo "MISSING: luci-app-adguardhome"; exit 1; }
+          echo "[OK] 机型 + LuCI 中文界面 + RTL9617C 特色面板 + WireGuard + AdGuard Home 全部生效"
 
-      # overlay 配置注入：overlay/pt1500h10/<模块>/files/ → src/files/
-      - name: Apply overlay (runtime customization)
-        env:
-          OVERLAY_MODULES: ${{ inputs.overlay_modules || 'base,adguardhome,wireguard' }}
+      # =========================================================
+      # rootfs overlay（files/ 目录）：开箱即用的预配置
+      #   1. dnsmasq 53 → 54，AdGuardHome 接管 53
+      #   2. AdGuardHome 服务启用 + 预置配置到 /etc/adguardhome/adguardhome.yaml
+      #      （adguardhome 包 init 脚本的默认配置路径即此，启动时自动 chown）
+      #   3. 中文时区
+      # =========================================================
+      - name: Prepare rootfs overlay (DNS takeover + AdGuardHome config)
         run: |
-          IFS=',' read -ra MODS <<< "${OVERLAY_MODULES}"
-          for m in "${MODS[@]}"; do
-            m="$(echo "$m" | xargs)"
-            src="$GITHUB_WORKSPACE/overlay/${DEVICE}/$m/files"
-            if [ -d "$src" ]; then
-              mkdir -p src/files
-              cp -a "$src/." src/files/
-              echo "[overlay] 已应用模块: $m"
-            else
-              echo "[overlay] 跳过不存在的模块: $m ($src 不存在)"
+          mkdir -p files/etc/uci-defaults files/etc/adguardhome
+
+          cat > files/etc/uci-defaults/99-dns-takeover <<'EOF'
+          #!/bin/sh
+          # LAN 出厂预设：192.168.11.1/24，DHCP 池 192.168.11.11 起、上限 90
+          # （uci start 是相对网段基址的偏移：start=11 → 首个租约 192.168.11.11）
+          uci -q set network.lan.ipaddr='192.168.11.1'
+          uci -q set network.lan.netmask='255.255.255.0'
+          uci -q set dhcp.lan.start='11'
+          uci -q set dhcp.lan.limit='90'
+          # ULA 前缀: 与预置 adguardhome.yaml 的 clients v6 id 配套
+          # (固定例外按 fd6c:b0f1:8d43::/48 匹配), 必须与 AGH yaml 同时生效
+          uci -q set network.globals.ula_prefix='fd6c:b0f1:8d43::/48'
+          uci -q commit network
+
+          # dnsmasq 让出 53 端口给 AdGuardHome，自己退守 54（继续负责 DHCP 和本地域名）
+          uci -q set dhcp.@dnsmasq[0].port='54'
+          # 关键：dnsmasq 端口≠53 时不再自动下发 DHCP option 6（DNS 服务器），
+          # 必须显式指定 6,192.168.11.1（= AdGuardHome 监听地址），否则 LAN v4 客户端
+          # 拿不到 DNS 服务器（Windows 只剩主 DNS 后缀 lan，ADH 后台看不到 v4 客户端）
+          uci -q add_list dhcp.lan.dhcp_option='6,192.168.11.1'
+          uci -q commit dhcp
+
+          # 清道夫：dnsmasq 遇到非法主机名（中文/空格/点号等）会拒绝启动整个服务，
+          # 导致 DHCP 全挂（crash loop）。这里在首启时把静态租约里的非法主机名删掉，
+          # 只保留 MAC→IP 绑定。
+          for s in $(uci show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.]*\)=host$/\1/p'); do
+            nm="$(uci -q get dhcp.$s.name)"
+            if [ -n "$nm" ] && ! printf '%s' "$nm" | grep -qE '^[A-Za-z0-9_-]+$'; then
+              logger -t uci-defaults "removed invalid DHCP host name in section $s: $nm"
+              uci -q delete dhcp.$s.name
             fi
           done
-          chmod +x src/files/etc/uci-defaults/* 2>/dev/null || true
-          echo "=== 最终 overlay 文件清单 ==="
-          find src/files -type f 2>/dev/null | sort
+          uci -q commit dhcp
 
-      # ADG 同走 Plan B：官方预编译二进制，根治 go-mod-cache 残缺缓存病根
-      # （2026-12-19/21/22 三次翻车同一签名；逻辑单一来源 .github/scripts/inject-adguardhome.sh）
-      - name: Inject prebuilt AdGuardHome (official binary, no Go build)
-        run: bash .github/scripts/inject-adguardhome.sh src
+          # AdGuardHome 服务开机自启（包默认 enabled=0）
+          # work_dir 指向 /etc（overlay 持久分区）：默认 /var/lib/adguardhome
+          # 位于 tmpfs，重启会丢查询日志/统计/规则缓存
+          uci -q set adguardhome.config.enabled='1'
+          uci -q set adguardhome.config.work_dir='/etc/adguardhome/work'
+          # 内存软上限 128MiB（GOMEMLIMIT，单位是字节）：设备只有 512MB RAM，
+          # 用户 yaml 的 cache_size=4194304 条 + 乐观缓存会让 Go 堆无上限增长，
+          # 最终触发 OOM killer 随机杀掉 dnsmasq（DHCP 随之消失）。软上限让
+          # Go GC 在逼近 128MB 时主动回收，不影响功能。
+          uci -q set adguardhome.config.memlimit='134217728'
+          uci -q commit adguardhome
 
-      # DDNS-Go 同走 Plan B：官方预编译二进制（v6.18.3，2026-12-21 查证资产存在），
-      # 管理 Web 在 :9876，首次启动浏览器进入设置；配置持久化 /etc/ddns-go/
-      # ddns-go Plan B 注入：逻辑单一来源 .github/scripts/inject-ddnsgo.sh
-      # （下载/校验/init/目录保障集中维护，避免双工作流漂移）
-      - name: Inject prebuilt ddns-go (official binary, no Go build)
-        run: bash .github/scripts/inject-ddnsgo.sh src
+          # 中文时区
+          uci -q set system.@system[0].zonename='Asia/Shanghai'
+          uci -q set system.@system[0].timezone='CST-8'
+          uci -q commit system
+          EOF
+
+          cat > files/etc/adguardhome/adguardhome.yaml <<'AGHEOF'
+
+          http:
+            doh:
+              routes:
+                - GET /dns-query
+                - POST /dns-query
+                - GET /dns-query/{ClientID}
+                - POST /dns-query/{ClientID}
+              insecure_enabled: false
+            pprof:
+              port: 6060
+              enabled: false
+            address: 0.0.0.0:3000
+            session_ttl: 30d
+          users:
+            - name: admin
+              password: $2a$10$f1eZN/twlbHk0/fvsS8gaO10.gMHmgjs3xrF7eeCozANNfzEAi8tq
+          auth_attempts: 5
+          block_auth_min: 15
+          http_proxy: ""
+          language: ""
+          theme: auto
+          dns:
+            edns_client_subnet:
+              custom_ip: ""
+              enabled: false
+              use_custom: false
+            pending_requests:
+              enabled: true
+            ipset_file: ""
+            upstream_dns_file: ""
+            upstream_mode: parallel
+            bind_hosts:
+              - 0.0.0.0
+            ratelimit_whitelist: []
+            dns64_prefixes: []
+            private_networks: []
+            trusted_proxies:
+              - 127.0.0.0/8
+              - ::1/128
+            allowed_clients: []
+            blocked_hosts:
+              - version.bind
+              - id.server
+              - hostname.bind
+            bogus_nxdomain: []
+            bootstrap_dns:
+              - 223.6.6.6
+              - 2400:3200::1
+              - 180.184.1.1
+            disallowed_clients: []
+            fallback_dns:
+              - tls://dns.alidns.com
+              - https://223.5.5.5/dns-query
+            ipset: []
+            local_ptr_upstreams:
+              - 127.0.0.1:54
+            upstream_dns:
+              - '[/github.githubassets.com/central.github.com/desktop.githubusercontent.com/camo.githubusercontent.com/github.map.fastly.net/github.global.ssl.fastly.net/gist.github.com/github.io/github.com/api.github.com/raw.githubusercontent.com/user-images.githubusercontent.com/favicons.githubusercontent.com/avatars5.githubusercontent.com/avatars4.githubusercontent.com/avatars3.githubusercontent.com/avatars2.githubusercontent.com/avatars1.githubusercontent.com/avatars0.githubusercontent.com/avatars.githubusercontent.com/codeload.github.com/github-cloud.s3.amazonaws.com/github-com.s3.amazonaws.com/github-production-release-asset-2e65be.s3.amazonaws.com/github-production-user-asset-6210df.s3.amazonaws.com/github-production-repository-file-5c1aeb.s3.amazonaws.com/githubstatus.com/github.community/media.githubusercontent.com/objects.githubusercontent.com/raw.github.com/copilot-proxy.githubusercontent.com/ssh.github.com/githubusercontent.com/release-assets.githubusercontent.com/github-releases.githubusercontent.com/]127.0.0.1:54'
+              - '[/lan/]127.0.0.1:54'
+              - '[/in-addr.arpa/]127.0.0.1:54'
+              - '[/ip6.arpa/]127.0.0.1:54'
+              - '# ===== 国内域名 → 阿里 DoH ====='
+              - '[/cn/]https://dns.alidns.com/dns-query'
+              - '[/baidu.com/bdstatic.com/bcebos.com/baiducontent.com/baidubce.com/]https://dns.alidns.com/dns-query'
+              - '[/taobao.com/tmall.com/jd.com/tb.cn/taobaocdn.com/alipay.com/alicdn.com/aliyun.com/aliyuncs.com/amap.com/autonavi.com/]https://dns.alidns.com/dns-query'
+              - '[/bilibili.com/bilivideo.com/biliapi.net/]https://dns.alidns.com/dns-query'
+              - '[/weibo.com/weibocdn.com/sina.com.cn/sinaimg.cn/sinajs.cn/]https://dns.alidns.com/dns-query'
+              - '[/douyin.com/douyinpic.com/bytedance.com/bytedance.net/zijieapi.com/pstatp.com/toutiao.com/toutiaoimg.com/ixigua.com/snssdk.com/]https://dns.alidns.com/dns-query'
+              - '[/163.com/126.com/126.net/netease.com/netease.im/]https://dns.alidns.com/dns-query'
+              - '[/mi.com/xiaomi.com/miui.com/iqiyi.com/iq.com/youku.com/letv.com/]https://dns.alidns.com/dns-query'
+              - '[/huya.com/douyu.com/yy.com/kugou.com/xiami.com/miguvideo.com/]https://dns.alidns.com/dns-query'
+              - '[/csdn.net/oschina.net/jianshu.com/segmentfault.com/cnblogs.com/gitee.com/]https://dns.alidns.com/dns-query'
+              - '[/meituan.com/dianping.com/vip.com/ctrip.com/qunar.com/ly.com/fliggy.com/]https://dns.alidns.com/dns-query'
+              - '[/unionpay.com/unionpaysecure.com/chinapay.com/]https://dns.alidns.com/dns-query'
+              - '# ===== 腾讯系 → 腾讯 DoH ====='
+              - '[/qq.com/tencent.com/qcloud.com/myqcloud.com/wechat.com/weixin.com/wechatpay.cn/tenpay.com/qpic.cn/qlogo.cn/gtimg.com/wetv.com/wetv.vip/dnspod.com/qqmail.com/foxmail.com/myapp.com/weiyun.com/url.cn/wxaurl.cn/mmbizurl.cn/tencent-cloud.com/]https://doh.pub/dns-query'
+              - '# ===== 360系 → 360 DoH ====='
+              - '[/360.cn/360.com/360.net/qihoo.com/so.com/qhimg.com/qhres.com/360kan.com/qiku.com/]https://doh.360.cn/dns-query'
+              - '# ===== 默认兜底：三家国内 DoH ====='
+              - https://dns.alidns.com/dns-query
+              - https://doh.pub/dns-query
+              - https://doh.360.cn/dns-query
+            cache_optimistic_answer_ttl: 30s
+            cache_optimistic_max_age: 12h
+            fastest_timeout: 1s
+            upstream_timeout: 10s
+            max_goroutines: 300
+            ratelimit_subnet_len_ipv4: 24
+            ratelimit_subnet_len_ipv6: 56
+            cache_ttl_max: 3600
+            cache_ttl_min: 60
+            cache_size: 4194304
+            ratelimit: 20
+            port: 53
+            aaaa_disabled: false
+            anonymize_client_ip: false
+            bootstrap_prefer_ipv6: false
+            cache_enabled: true
+            cache_optimistic: true
+            enable_dnssec: true
+            handle_ddr: true
+            hostsfile_enabled: true
+            refuse_any: true
+            serve_http3: false
+            serve_plain_dns: true
+            use_dns64: false
+            use_http3_upstreams: false
+            use_private_ptr_resolvers: true
+          tls:
+            enabled: false
+            server_name: ""
+            force_https: false
+            port_https: 443
+            port_dns_over_tls: 853
+            port_dns_over_quic: 853
+            port_dnscrypt: 0
+            dnscrypt_config_file: ""
+            certificate_chain: ""
+            private_key: ""
+            certificate_path: ""
+            private_key_path: ""
+            strict_sni_check: false
+          querylog:
+            dir_path: ""
+            ignored:
+              - '*.in-addr.arpa'
+              - wpad.lan
+              - '*.ip6.arpa'
+              - '*.lan'
+              - owrt
+              - ntp.ntsc.ac.cn
+              - time1.cloud.tencent.com
+            interval: 7d
+            size_memory: 1000
+            enabled: true
+            file_enabled: true
+            ignored_enabled: true
+          statistics:
+            dir_path: ""
+            ignored:
+              - '*.in-addr.arpa'
+              - wpad.lan
+              - '*.ip6.arpa'
+              - '*.lan'
+              - owrt
+              - ntp.ntsc.ac.cn
+              - time1.cloud.tencent.com
+            interval: 30d
+            enabled: true
+            ignored_enabled: true
+          filters:
+            - enabled: false
+              url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+              name: AdGuard DNS filter
+              id: 1
+            - enabled: false
+              url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt
+              name: AdAway Default Blocklist
+              id: 2
+            - enabled: true
+              url: https://raw.githubusercontent.com/217heidai/adblockfilters/main/rules/adblockdns.txt
+              name: 217heidai
+              id: 1781716937
+            - enabled: true
+              url: https://raw.githubusercontent.com/Hudd721/anti-ad-myself/refs/heads/myself/adguardhome_rule.txt
+              name: myself
+              id: 1781716939
+            - enabled: false
+              url: https://raw.hellogithub.com/hosts
+              name: hellogithub
+              id: 1781716940
+            - enabled: true
+              url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_52.txt
+              name: HaGeZi's Encrypted DNS/VPN/TOR/Proxy Bypass
+              id: 1790271242
+          whitelist_filters: []
+          user_rules:
+            - '@@||cdn.jsdelivr.net^$important'
+            - '@@||raw.githubusercontent.com^$important'
+            - '@@||dns.iqiyi.com^'
+            - '@@||doh.iqiyi.com^'
+            - '@@||skylinewebcams.com'
+            - ""
+          dhcp:
+            dhcpv4:
+              gateway_ip: ""
+              range_start: ""
+              range_end: ""
+              subnet_mask: ""
+              options: []
+              icmp_timeout_msec: 1000
+              lease_duration: 86400
+            dhcpv6:
+              range_start: ""
+              lease_duration: 86400
+              ra_slaac_only: false
+              ra_allow_slaac: false
+            interface_name: ""
+            local_domain_name: lan
+            enabled: false
+          filtering:
+            blocking_ipv4: ""
+            blocking_ipv6: ""
+            blocked_services:
+              schedule:
+                time_zone: UTC
+              ids: []
+            protection_disabled_until: null
+            safe_search:
+              enabled: false
+              bing: true
+              duckduckgo: true
+              ecosia: true
+              google: true
+              pixabay: true
+              yandex: true
+              youtube: true
+            blocking_mode: default
+            parental_block_host: family-block.dns.adguard.com
+            safebrowsing_block_host: standard-block.dns.adguard.com
+            rewrites:
+              - domain: '*.qzg.112725929.xyz'
+                answer: 192.168.11.22
+                enabled: true
+            safe_fs_patterns:
+              - /mnt/mmcblk0p27/AdGuardHome/data/userfilters/*
+            max_http_size: 256MB
+            safebrowsing_cache_size: 1048576
+            safesearch_cache_size: 1048576
+            parental_cache_size: 1048576
+            cache_time: 30
+            filters_update_interval: 24
+            blocked_response_ttl: 10
+            filtering_enabled: true
+            rewrites_enabled: true
+            parental_enabled: false
+            safebrowsing_enabled: false
+            protection_enabled: true
+          clients:
+            runtime_sources:
+              arp: true
+              dhcp: true
+              hosts: true
+              rdns: true
+              whois: true
+            persistent:
+              - blocked_services:
+                  schedule:
+                    time_zone: Asia/Shanghai
+                  ids: []
+                safe_search:
+                  enabled: false
+                  bing: false
+                  duckduckgo: false
+                  ecosia: false
+                  google: false
+                  pixabay: false
+                  yandex: false
+                  youtube: false
+                name: JdBook
+                ids:
+                  - 192.168.11.12
+                  - fd6c:b0f1:8d43:0:4893:b0ba:d0ea:b45e
+                tags:
+                  - device_pc
+                  - os_windows
+                upstreams: []
+                uid: 01a2a934-6702-79fb-b68e-6099e570f537
+                upstreams_cache_size: 4MB
+                filtering_enabled: false
+                ignore_querylog: false
+                ignore_statistics: false
+                parental_enabled: false
+                safebrowsing_enabled: false
+                upstreams_cache_enabled: true
+                use_global_blocked_services: false
+                use_global_settings: true
+              - blocked_services:
+                  schedule:
+                    time_zone: UTC
+                    sun:
+                      start: 0s
+                      end: 23h59m
+                    mon:
+                      start: 0s
+                      end: 23h59m
+                    tue:
+                      start: 0s
+                      end: 23h59m
+                    wed:
+                      start: 0s
+                      end: 23h59m
+                    thu:
+                      start: 0s
+                      end: 23h59m
+                    fri:
+                      start: 0s
+                      end: 23h59m
+                    sat:
+                      start: 0s
+                      end: 23h59m
+                  ids: []
+                safe_search:
+                  enabled: false
+                  bing: true
+                  duckduckgo: true
+                  ecosia: true
+                  google: true
+                  pixabay: true
+                  yandex: true
+                  youtube: true
+                name: LocalHost
+                ids:
+                  - 127.0.0.1
+                  - ::1
+                tags: []
+                upstreams: []
+                uid: 01a10807-196c-7d03-9d4c-4f0798920cc2
+                upstreams_cache_size: 4MB
+                filtering_enabled: false
+                ignore_querylog: false
+                ignore_statistics: false
+                parental_enabled: false
+                safebrowsing_enabled: false
+                upstreams_cache_enabled: true
+                use_global_blocked_services: true
+                use_global_settings: false
+              - blocked_services:
+                  schedule:
+                    time_zone: Asia/Shanghai
+                  ids: []
+                safe_search:
+                  enabled: false
+                  bing: false
+                  duckduckgo: false
+                  ecosia: false
+                  google: false
+                  pixabay: false
+                  yandex: false
+                  youtube: false
+                name: OnePlus 3T
+                ids:
+                  - 192.168.11.17
+                  - fd6c:b0f1:8d43:0:207f:97ef:72db:3574
+                tags: []
+                upstreams: []
+                uid: 01a2b113-8958-7eac-b111-e0c551167206
+                upstreams_cache_size: 4MB
+                filtering_enabled: false
+                ignore_querylog: false
+                ignore_statistics: false
+                parental_enabled: false
+                safebrowsing_enabled: false
+                upstreams_cache_enabled: true
+                use_global_blocked_services: false
+                use_global_settings: true
+              - blocked_services:
+                  schedule:
+                    time_zone: Asia/Shanghai
+                  ids: []
+                safe_search:
+                  enabled: false
+                  bing: false
+                  duckduckgo: false
+                  ecosia: false
+                  google: false
+                  pixabay: false
+                  yandex: false
+                  youtube: false
+                name: mate40
+                ids:
+                  - 192.168.11.16
+                  - fd6c:b0f1:8d43:0:dd14:5afa:a8f3:55ac
+                tags:
+                  - device_phone
+                  - os_android
+                upstreams: []
+                uid: 01a2adaf-cc7c-78aa-b3d3-dd5bf86c8b5e
+                upstreams_cache_size: 4MB
+                filtering_enabled: false
+                ignore_querylog: false
+                ignore_statistics: false
+                parental_enabled: false
+                safebrowsing_enabled: false
+                upstreams_cache_enabled: true
+                use_global_blocked_services: false
+                use_global_settings: true
+              - blocked_services:
+                  schedule:
+                    time_zone: Asia/Shanghai
+                  ids: []
+                safe_search:
+                  enabled: false
+                  bing: false
+                  duckduckgo: false
+                  ecosia: false
+                  google: false
+                  pixabay: false
+                  yandex: false
+                  youtube: false
+                name: matepad
+                ids:
+                  - 192.168.11.13
+                  - fd6c:b0f1:8d43:0:dc54:defa:f993:48b7
+                tags:
+                  - device_phone
+                  - os_android
+                upstreams: []
+                uid: 01a2a935-697f-7ae4-89a8-e25e22d8fe9d
+                upstreams_cache_size: 4MB
+                filtering_enabled: false
+                ignore_querylog: false
+                ignore_statistics: false
+                parental_enabled: false
+                safebrowsing_enabled: false
+                upstreams_cache_enabled: true
+                use_global_blocked_services: false
+                use_global_settings: true
+          log:
+            file: ""
+            max_age: 3
+            max_backups: 0
+            max_size: 100
+            compress: false
+            enabled: true
+            local_time: false
+            verbose: false
+          os:
+            group: ""
+            user: ""
+            rlimit_nofile: 0
+          schema_version: 35
+          AGHEOF
+
+          chmod +x files/etc/uci-defaults/99-dns-takeover
+          echo "=== overlay 文件 ==="
+          find files -type f | xargs ls -l
 
       - name: Download all sources
-        working-directory: src
         run: |
           make download -j$(nproc) || make download -j1 V=s
-          find dl -size -1024c -exec rm -f {} \; 2>/dev/null || true
           df -h /
 
       - name: Build firmware
-        working-directory: src
-        env:
-          ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
         run: |
-          if [ "${ENABLE_CCACHE}" = "true" ]; then
-            CCACHE_DIR="$PWD/.ccache" ccache -z || true
-          fi
           make -j$(nproc) || make -j1 || make -j1 V=s
           df -h /
-          if [ "${ENABLE_CCACHE}" = "true" ]; then
-            echo "===== ccache 命中率统计 ====="
-            CCACHE_DIR="$PWD/.ccache" ccache -s || true
-          fi
 
       # 编译成功（哪怕后面发布失败）后回写工具链缓存：
       # 仅当工具链完成戳存在时才保存，避免把半成品存进缓存污染后续构建
       - name: Check toolchain stamp
         id: tcok
         if: always()
-        working-directory: src
         run: |
           if ls staging_dir/toolchain-*/stamp/.gcc_final_installed >/dev/null 2>&1; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
@@ -370,100 +771,50 @@ jobs:
 
       - name: Save toolchain cache
         if: >-
-          always()
-          && steps.tcok.outputs.ok == 'true'
+          steps.tcok.outputs.ok == 'true'
           && steps.tc.outputs.fingerprint != ''
           && steps.tc_cache.outputs.cache-hit != 'true'
-          && (github.event_name != 'workflow_dispatch' || inputs.enable_toolchain_cache)
         uses: actions/cache/save@v5
         with:
           path: |
-            src/staging_dir/host
-            src/staging_dir/toolchain-*
-            src/build_dir/toolchain-*
-            src/build_dir/host
-          key: pt1500-toolchain-v1-${{ steps.tc.outputs.fingerprint }}
+            staging_dir/host
+            staging_dir/toolchain-*
+            build_dir/toolchain-*
+            build_dir/host
+          key: toolchain-v1-${{ steps.tc.outputs.fingerprint }}
 
       - name: List firmware output
         run: |
-          echo "=== bin/targets/taurus/generic/ ==="
-          ls -lh src/bin/targets/taurus/generic/
+          echo "=== bin/targets/rtl9617c/generic/ ==="
+          ls -lh bin/targets/rtl9617c/generic/
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: immortalwrt-youhua_pt1500_h10_2p5g-${{ steps.src.outputs.sha }}
-          path: src/bin/targets/taurus/generic/
+          name: immortalwrt-youhua_pt1500_h10_2p5g
+          path: bin/targets/rtl9617c/generic/
           if-no-files-found: error
           retention-days: 30
-
-      - name: Collect release files (firmware + optional kmod feed)
-        env:
-          ALL_KMODS: ${{ inputs.all_kmods || false }}
-        run: |
-          mkdir -p release
-          find src/bin/targets/taurus/generic -maxdepth 1 -type f -exec cp -v {} release/ \;
-          if [ "${ALL_KMODS}" = "true" ] && [ -d src/bin/targets/taurus/generic/packages ]; then
-            tar -C src/bin/targets/taurus/generic -cf - packages | zstd -T0 -9 -o release/pt1500h10-kmods-packages.tar.zst
-          fi
-          ls -lh release/
 
       - name: Create release with firmware images
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OVERLAY_MODULES: ${{ inputs.overlay_modules || 'base,adguardhome,wireguard' }}
         run: |
-          TAG="${{ steps.src.outputs.tag }}"
+          TAG="pt1500h10-luci-adg-$(date +%Y%m%d)-${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" \
-            --title "PT1500-H10 2.5G (${{ steps.src.outputs.repo }} @ ${{ steps.src.outputs.sha }})" \
+            --title "PT1500-H10 2.5G (LuCI中文 + RTL9617C面板 + WireGuard + AdGuardHome) build #${GITHUB_RUN_NUMBER}" \
             --notes "自动云编译产物
-          - 源码: ${{ steps.src.outputs.repo }} @ ${{ steps.src.outputs.sha }}
           - 机型: YouHua PT1500-H10 2.5G (youhua_pt1500_h10_2p5g, RTL9617C)
-          - overlay 模块: ${OVERLAY_MODULES}
-          - 网段: LAN 出厂 192.168.11.1/24, DHCP 192.168.11.11 起 / 上限 90, option 6 → 192.168.11.1
-          - Web 后台: LuCI 中文界面 (Argon 主题, autocore + cpufreq)
-          - RTL9617C 特色: PON 管理面板 / QoS v2 / PE 卸载引擎 / FXS 电话口 / IPTV v2 / 多WAN
+          - 网段: LAN 出厂 192.168.11.1/24, DHCP 192.168.11.11 起 / 上限 90
+          - Web 后台: LuCI 中文界面 (Argon 主题, 防火墙/网络/系统页, autocore + cpufreq)
+          - RTL9617C 特色: PON 管理面板 / QoS v2 / PE 卸载引擎 / FXS 电话口 / IPTV v2
           - 网络: BBR + CAKE, PPPoE/IPv6 协议页, tproxy/tun 内核模块, 常用诊断工具
-          - 插件: WireGuard + AdGuard Home (预配置接管 53 端口, dnsmasq 退守 54) + DDNS-Go + WOL
-          - AdGuardHome: 官方预编译二进制 v1.0.2 (Plan B, 不编译 Go), admin, 管理页 :3000, 内存软上限 128MiB
-          - DDNS-Go: 官方预编译二进制 v6.18.3 (Plan B), 管理页 :9876, 配置 /etc/ddns-go/
-          - WOL: wolultra（etherwake 引擎 + 每客户端定时唤醒, 中文包齐）
-          - UPnP: miniupnpd + luci-app-upnp, 服务默认关闭（LuCI 服务→UPnP 手动启用才生效）
-          - 流量统计: vnStat2 + luci-app-vnstat2 (中文包已启用, 数据库迁移 /etc/vnstat 持久化, 监控 br-lan + WAN)
+          - 插件: WireGuard + AdGuard Home (预配置接管 53 端口, dnsmasq 退守 54)
+          - AdGuardHome: admin / 配置已预置 /etc/adguardhome/adguardhome.yaml, 管理页 :3000, 内存上限 128MiB
           - 时区: Asia/Shanghai
           - 产物: sysupgrade.itb (正式刷机) / recovery.itb (恢复引导)" \
             --prerelease=false \
-            release/* || \
+            bin/targets/rtl9617c/generic/*.itb || \
           echo "WARN: release creation failed, firmware is still available in artifacts"
-
-      # 只在构建成功后写 dl 缓存：失败/取消的运行不再产生半成品快照，从机制上
-      # 杜绝 go-mod-cache 残缺反复翻车（v2/v3 两次翻车同一病根）
-
-      # ===== 仓库维护（可选，默认关；借鉴 crysister 官方 openwrt-builder.yml 尾部） =====
-      # delete-workflow-runs 用第三方 action；旧 release 用 gh CLI（官方同款理由：
-      # dev-drprasad/delete-older-releases 长期 node20 弃用警告）。
-      # 与官方的差异：本仓库两台设备共用，按 tag 前缀隔离，各留最新 5 个。
-      - name: Housekeeping (delete old runs & releases)
-        if: (!cancelled()) && github.event_name == 'workflow_dispatch' && inputs.housekeeping
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DEVICE_PREFIX: "pt1500h10-"
-        run: |
-          echo "=== 现有 release（本设备前缀） ==="
-          gh release list --limit 100 --json tagName,createdAt \
-            --jq ".[] | select(.tagName | startswith(env.DEVICE_PREFIX)) | .tagName + "  " + .createdAt"
-          KEEP=5
-          gh release list --limit 100 --json tagName,createdAt \
-            --jq "[.[] | select(.tagName | startswith(env.DEVICE_PREFIX))] | sort_by(.createdAt) | reverse | .[$KEEP:] | .[].tagName" > /tmp/old-tags.txt
-          while IFS= read -r tag; do
-            if [ -z "$tag" ]; then continue; fi
-            echo "删除本设备旧 release: $tag"
-            gh release delete "$tag" --yes --cleanup-tag || echo "警告：$tag 删除失败，跳过"
-          done < /tmp/old-tags.txt
-          echo "=== 清理旧 workflow runs（保留最近 8 次） ==="
-      - name: Save dl cache (success only)
-        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.enable_ccache) }}
-        uses: actions/cache/save@v4
-        with:
-          path: src/dl
-          key: zwrt-dl-pt1500h10-v4-${{ github.run_id }}
+# 注：部分内容可能由AI生成
+# 注：部分内容可能由AI生成
