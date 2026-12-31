@@ -445,7 +445,7 @@ jobs:
         run: |
           echo "=== 现有 release（本设备前缀） ==="
           gh release list --limit 100 --json tagName,createdAt \
-            --jq ".[] | select(.tagName | startswith(env.DEVICE_PREFIX)) | .tagName + "  " + .createdAt"
+            --jq '.[] | select(.tagName | startswith(env.DEVICE_PREFIX)) | .tagName + "  " + .createdAt' 
           KEEP=5
           gh release list --limit 100 --json tagName,createdAt \
             --jq "[.[] | select(.tagName | startswith(env.DEVICE_PREFIX))] | sort_by(.createdAt) | reverse | .[$KEEP:] | .[].tagName" > /tmp/old-tags.txt

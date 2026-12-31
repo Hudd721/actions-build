@@ -200,6 +200,18 @@ jobs:
           fi
           cd zwrt
           make defconfig
+          # WG 三件套自愈：54eeb5f7 后 ZTE target 不再 select，config 显式行
+          # 依赖仓库 configs/sg350h.config 是否为最新版；defconfig 后缺失则
+          # 从 workflow 侧重注一次再规范化（若包定义被上游删除，defconfig
+          # 会二次清除，随后校验失败并输出诊断——即真正的上游级问题）
+          if ! grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config; then
+            echo "WARN: kmod-wireguard 未随 config 进入 .config, workflow 侧自愈注入"
+            for pkg in kmod-wireguard wireguard-tools luci-proto-wireguard; do
+              grep -q "^CONFIG_PACKAGE_${pkg}=y" .config || echo "CONFIG_PACKAGE_${pkg}=y" >> .config
+            done
+            printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> .config
+            make defconfig
+          fi
           echo "=== 关键配置校验 ==="
           grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y" .config || { echo "MISSING: device profile"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-fwupdate=y" .config || { echo "WARN: luci-app-fwupdate not selected (OTA 不可用)"; }
@@ -216,7 +228,14 @@ jobs:
           grep -q "^CONFIG_PACKAGE_luci-i18n-wolultra-zh-cn=y" .config || { echo "MISSING: luci-i18n-wolultra-zh-cn (WOL 中文包)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-samba4=y" .config || { echo "MISSING: luci-app-samba4 (Samba4)"; exit 1; }
           # WG 三件套显式校验（上游 54eeb5f7 移除 ZTE target 默认包，必须 config 显式声明）
-          grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config || { echo "MISSING: kmod-wireguard (上游已移除默认,须显式)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config || {
+            echo "MISSING: kmod-wireguard (自愈注入后仍缺失 = 包定义可能被上游移除)"
+            echo "--- 诊断: .config 中 wireguard 相关行 ---"
+            grep -i wireguard .config || echo "(.config 中无任何 wireguard 符号)"
+            echo "--- 诊断: 树内包定义存在性 ---"
+            grep -rn "KernelPackage/wireguard$" package/kernel/linux/modules/ 2>/dev/null || echo "(kmod-wireguard 包定义不在树内)"
+            exit 1
+          }
           grep -q "^CONFIG_PACKAGE_wireguard-tools=y" .config || { echo "MISSING: wireguard-tools"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-proto-wireguard=y" .config || { echo "MISSING: luci-proto-wireguard"; exit 1; }
           grep -q "^CONFIG_PACKAGE_samba4-server=y" .config || { echo "MISSING: samba4-server"; exit 1; }
@@ -348,7 +367,7 @@ jobs:
         run: |
           echo "=== 现有 release（本设备前缀） ==="
           gh release list --limit 100 --json tagName,createdAt \
-            --jq ".[] | select(.tagName | startswith(env.DEVICE_PREFIX)) | .tagName + "  " + .createdAt"
+            --jq '.[] | select(.tagName | startswith(env.DEVICE_PREFIX)) | .tagName + "  " + .createdAt' 
           KEEP=5
           gh release list --limit 100 --json tagName,createdAt \
             --jq "[.[] | select(.tagName | startswith(env.DEVICE_PREFIX))] | sort_by(.createdAt) | reverse | .[$KEEP:] | .[].tagName" > /tmp/old-tags.txt
