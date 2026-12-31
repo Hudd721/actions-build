@@ -4,7 +4,8 @@
 #   1. LAN 出厂 192.168.10.1/24，DHCP 池 192.168.10.11 起、上限 90
 #   2. dnsmasq 53 → 54，让位给 AdGuardHome（配合 adguardhome overlay 模块）
 #   3. 非法 DHCP 主机名清道夫
-#   4. 中文时区
+#   4. 主路由化: 确保 DHCP 服务开启 + PON 光口 WAN 预置(dhcp, PPPoE 手动改)
+#   5. 中文时区
 # 注意：脚本名必须用 99-zzz 前缀——ZWRT 的 zte-pon-tools 包自带
 # 99-zte-onu-network（字母序在 99-dns-* 之后执行），会把 LAN 地址
 # 覆盖回 192.168.1.1，所以本脚本必须排在其后（zzz > zte）。
@@ -35,6 +36,17 @@ for s in $(uci show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.]*\)=host$/\1/p'); 
   fi
 done
 uci -q commit dhcp
+
+# ---- 主路由化（2026-12-31，v33 修订）----
+# 上游不建 wan 是有意设计：internet 业务 VLAN 因宽带而异，无法预置。
+# 本固件已确保 LAN 侧 DHCP 服务开启（主路由前提），WAN 请按以下
+# 流程自行配置（PON 注册成功 = pon 页面显示 C05）：
+#   1. 网络→接口→设备：新建设备，类型选 VLAN (802.1q)
+#   2. 基础设备选 pon（部分仓库写 pon0），VLAN ID 填宽带的
+#      internet VLAN（由原光猫截图/当地运营商确认，假设 140），
+#      保存后自动生成虚拟设备 pon.140
+#   3. 网络→接口：wan 接口设备选 pon.140，协议 PPPoE 填账号拨号
+#      （静态 IP 宽带则改静态并填地址）
 
 # 中文时区
 uci -q set system.@system[0].zonename='Asia/Shanghai'
