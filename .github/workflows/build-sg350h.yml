@@ -12,9 +12,9 @@ on:
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-31 钉到 master 线 3959358（SR1010/SR7420 NNP offload + RTL8372N DSA，对 PON ONU 无直接影响）（自 3a27a3e 约 145 提交：zmesh AC 完整落地——独立AC模式/中兴从节点RoomPON配对/无线回程/TPDS与漫游修复；sqm-npu v6.1 硬件L4S；内核 7.3.9→7.3.10；zx279133 PON GEM/T-CONT 清理、Wi-Fi硬件桥、SEC 加密环满排队；PPPoE WAN 端口角色与 IPv6 校验和修复；NTP/dropbear 加固；新机型潮不进本固件）"
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-31 前移到 cd3c1afa（自 3959358 四提交：54eeb5f7 移除 WG/iptables 默认包——config 已显式补偿；34849a2c rtl8372n 解禁；luci feed bump；PLCR/OC 修复）（SR1010/SR7420 NNP offload + RTL8372N DSA，对 PON ONU 无直接影响）（自 3a27a3e 约 145 提交：zmesh AC 完整落地——独立AC模式/中兴从节点RoomPON配对/无线回程/TPDS与漫游修复；sqm-npu v6.1 硬件L4S；内核 7.3.9→7.3.10；zx279133 PON GEM/T-CONT 清理、Wi-Fi硬件桥、SEC 加密环满排队；PPPoE WAN 端口角色与 IPv6 校验和修复；NTP/dropbear 加固；新机型潮不进本固件）"
         required: false
-        default: "3959358"
+        default: "cd3c1afa"
       config_file:
         description: "配置文件路径"
         required: true
@@ -93,7 +93,7 @@ jobs:
         run: |
           REPO="${{ inputs.source_repo || 'fxfall/ZWRT' }}"
           BRANCH="${{ inputs.source_branch || 'next' }}"
-          PIN="${{ inputs.source_commit || '3959358' }}"
+          PIN="${{ inputs.source_commit || 'cd3c1afa' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
           if [ -n "$PIN" ]; then
             # GitHub 拒绝按任意历史 SHA 拉取，自适应加深直到 PIN 可达（与 pt1500 同规则）
@@ -215,6 +215,10 @@ jobs:
           grep -q "^CONFIG_PACKAGE_luci-app-vnstat2=y" .config || { echo "MISSING: luci-app-vnstat2 (流量统计面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-i18n-wolultra-zh-cn=y" .config || { echo "MISSING: luci-i18n-wolultra-zh-cn (WOL 中文包)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-samba4=y" .config || { echo "MISSING: luci-app-samba4 (Samba4)"; exit 1; }
+          # WG 三件套显式校验（上游 54eeb5f7 移除 ZTE target 默认包，必须 config 显式声明）
+          grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config || { echo "MISSING: kmod-wireguard (上游已移除默认,须显式)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_wireguard-tools=y" .config || { echo "MISSING: wireguard-tools"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-proto-wireguard=y" .config || { echo "MISSING: luci-proto-wireguard"; exit 1; }
           grep -q "^CONFIG_PACKAGE_samba4-server=y" .config || { echo "MISSING: samba4-server"; exit 1; }
           echo "[OK] star_sg350h 配置校验通过"
 
@@ -243,12 +247,11 @@ jobs:
           echo "=== 最终 overlay 文件清单 ==="
           find zwrt/files -type f 2>/dev/null | sort
 
-      # DDNS-Go Plan B：官方预编译二进制（v6.18.3，2026-12-21 查证资产存在），
-      # ddns-go 注入已停用（2026-12-25 决策：DDNS 收敛为 ddns-scripts）
-      # 理由：功能与 ddns-scripts 重复，15MB 常驻 vs ≈0；Cloudflare 等 96 家
-      # 服务商 ddns-scripts 官方配置档全覆盖。如需回滚：取消下行注释即可
-      # - name: Inject prebuilt ddns-go (official binary, no Go build)
-      #   run: bash .github/scripts/inject-ddnsgo.sh zwrt
+      # Lucky Plan B：官方稳定版 v3.8.1 预编译二进制（release.66666.host）
+      # （2026-12-31 决策：sg350h 定位主路由，DDNS 回归 lucky；不需要 luci
+      #  页面，注入二进制 + procd init，管理页 :16601，账号走私有恢复包）
+      - name: Inject prebuilt lucky (official stable binary, no luci page)
+        run: bash .github/scripts/inject-lucky.sh zwrt
 
       # ADG 同走 Plan B：与 pt1500 同一共享脚本，彻底绕开 go-mod-cache 病根
       - name: Inject prebuilt AdGuardHome (official binary, no Go build)
@@ -318,12 +321,14 @@ jobs:
           - DNS: AdGuard Home 接管 53 端口 (dnsmasq 退守 54), 管理页 :3000, admin
           - 配置: /etc/adguardhome/adguardhome.yaml 已预置, work_dir 持久化, 内存上限 128MiB
           - OTA: LuCI 固件升级插件目标仓库改为 Hudd721/actions-build 即可在线升级
-          - DDNS: 无（交换机设备不需要；ddns-go 注入已于 2026-12-25 停用）
+          - 定位: 主路由（WAN 自配: pon 上建 802.1q VLAN 设备 pon.VID 再跑 PPPoE; PON 注册成功=pon 页 C05）
+          - DDNS: Lucky v3.8.1 预编译二进制（官方发布站, 无 luci 页面, 管理页 :16601）
+          - WireGuard: 服务端口 11272/udp (WAN 放行, zone WG 三向 ACCEPT)
           - WOL: wolultra（etherwake 引擎 + 每客户端定时唤醒, 中文包齐）
           - UPnP: miniupnpd + luci-app-upnp, 服务默认关闭（LuCI 服务→UPnP 手动启用才生效）
           - 流量统计: vnStat2 + luci-app-vnstat2 (中文包已启用, 数据库迁移 /etc/vnstat 持久化, 监控 br-lan + WAN)
           - Samba4: USB 存储共享 (ext4/vfat/exfat/ntfs3 kmod), LuCI 服务→网络共享
-          - 产物: squashfs-sysupgrade.bin / initramfs.itb" \
+          - 产物: sysupgrade.bin (sysupgrade-tar 格式, master 线 7.3.10 内核)" \
             --prerelease=false \
             release/* || \
           echo "WARN: release creation failed, firmware is still available in artifacts"
