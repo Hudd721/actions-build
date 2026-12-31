@@ -227,14 +227,16 @@ jobs:
           rm -rf package/luci-app-wolultra package/miniupnpd
           cp -a /tmp/vk-src/luci-app-wolultra package/
           cp -a /tmp/vk-src/miniupnpd package/
-          # 内嵌 Vantage 主题（configs/pt1500h10.config：luci-theme-argon → vantage）
+          # 内嵌 Lusion 主题（2026-12-31 用户指定，替代 vantage；lusion 仓库根即
+          # 包体，自带 /etc/config/lusion 与 uci-defaults 85_luci-theme-lusion，
+          # 首启自动切换默认主题。依赖 rpcd-mod-ucode/ucode-mod-* 树内已齐）
           # 注：GitHub 拒绝按历史 SHA 拉取，下面 checkout 仅在 SHA==tip 时生效；
           #     上游前进后如需钉旧版，把 clone 换成带 --unshallow 的方式
-          git clone -q --depth=1 https://github.com/anothaDev/luci-theme-vantage.git /tmp/vantage-src
-          (cd /tmp/vantage-src && git checkout -q f2162350bb) \
-            || echo "[warn] vantage 已前进到 $(git -C /tmp/vantage-src rev-parse --short HEAD)，编译沿用最新"
-          rm -rf package/luci-theme-vantage && mkdir -p package/luci-theme-vantage
-          cp -a /tmp/vantage-src/luci-theme-vantage/. package/luci-theme-vantage/
+          git clone -q --depth=1 https://github.com/cheneylaw/luci-theme-lusion.git /tmp/lusion-src
+          (cd /tmp/lusion-src && git checkout -q dabed6801799adaa889aa562d7524cd038aafb89) \
+            || echo "[warn] lusion 已前进到 $(git -C /tmp/lusion-src rev-parse --short HEAD)，编译沿用最新"
+          rm -rf package/luci-theme-lusion && mkdir -p package/luci-theme-lusion
+          cp -a /tmp/lusion-src/. package/luci-theme-lusion/
 
           ./scripts/feeds update -a
           if [ -f feeds/rtl9617c/.gitmodules ]; then
@@ -265,9 +267,28 @@ jobs:
           fi
           cd src
           make defconfig
+          # 主题自愈（2026-12-31 换 Lusion）：config 旧版仍写 vantage 行时，
+          # vantage 非内嵌包将被 defconfig 清除，workflow 侧重注 lusion 行
+          if ! grep -q "^CONFIG_PACKAGE_luci-theme-lusion=y" .config; then
+            echo "WARN: luci-theme-lusion 未随 config 进入 .config, workflow 侧自愈注入"
+            echo "CONFIG_PACKAGE_luci-theme-lusion=y" >> .config
+            make defconfig
+          fi
+          # DDNS 自愈：2026-12-25 决策引入 ddns-scripts 四件套，但 configs/
+          # 若为旧版（v31 时代快照）则缺整块 → defconfig 后 workflow 侧重注
+          # （2026-12-31 实锤：仓库旧 config 编出的 #57 固件无 ddns 插件）
+          if ! grep -q "^CONFIG_PACKAGE_ddns-scripts=y" .config; then
+            echo "WARN: ddns-scripts 未随 config 进入 .config, workflow 侧自愈注入"
+            for pkg in luci-app-ddns luci-i18n-ddns-zh-cn ddns-scripts ddns-scripts-services ddns-scripts-cloudflare; do
+              grep -q "^CONFIG_PACKAGE_${pkg}=y" .config || echo "CONFIG_PACKAGE_${pkg}=y" >> .config
+            done
+            printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> .config
+            make defconfig
+          fi
           echo "=== 关键配置校验 ==="
           grep -q "^CONFIG_TARGET_taurus_generic_DEVICE_youhua_pt1500_h10_2p5g=y" .config || { echo "MISSING: device profile"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci=y" .config || { echo "MISSING: luci"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-theme-lusion=y" .config || { echo "MISSING: luci-theme-lusion (主题, workflow 内嵌)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_uhttpd=y" .config || { echo "MISSING: uhttpd (web server)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-base=y" .config || { echo "MISSING: luci-base"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-firewall=y" .config || { echo "MISSING: luci-app-firewall"; exit 1; }
@@ -283,6 +304,11 @@ jobs:
           grep -q "^CONFIG_PACKAGE_luci-app-rtp2httpd=y" .config || { echo "MISSING: luci-app-rtp2httpd (rtp2httpd面板)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_wireguard-tools=y" .config || { echo "MISSING: wireguard-tools"; exit 1; }
           grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config || { echo "MISSING: kmod-wireguard"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-proto-wireguard=y" .config || { echo "MISSING: luci-proto-wireguard"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_ddns-scripts=y" .config || { echo "MISSING: ddns-scripts (自愈后仍缺失 = feed 无此包)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_ddns-scripts-services=y" .config || { echo "MISSING: ddns-scripts-services (服务商配置档)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_ddns-scripts-cloudflare=y" .config || { echo "MISSING: ddns-scripts-cloudflare (CF 更新脚本)"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-app-ddns=y" .config || { echo "MISSING: luci-app-ddns (DDNS 面板)"; exit 1; }
           grep -q "^# CONFIG_PACKAGE_adguardhome is not set" .config || { echo "MISSING: adguardhome 应禁用（Plan B 预编译二进制注入）"; exit 1; }
           grep -q "^CONFIG_PACKAGE_etherwake=y" .config || { echo "MISSING: etherwake (WOL)"; exit 1; }
           grep -q "^CONFIG_PACKAGE_luci-app-wolultra=y" .config || { echo "MISSING: luci-app-wolultra (WOL 面板)"; exit 1; }
@@ -419,6 +445,7 @@ jobs:
           - RTL9617C 特色: PON 管理面板 / QoS v2 / PE 卸载引擎 / FXS 电话口 / IPTV v2 / 多WAN
           - 网络: BBR + CAKE, PPPoE/IPv6 协议页, tproxy/tun 内核模块, 常用诊断工具
           - 插件: WireGuard + AdGuard Home (预配置接管 53 端口, dnsmasq 退守 54) + DDNS(ddns-scripts) + WOL
+          - 主题: Lusion v0.3.4 (cheneylaw/luci-theme-lusion@dabed680, 替代 vantage)
           - AdGuardHome: 官方预编译二进制 v1.0.2 (Plan B, 不编译 Go), admin, 管理页 :3000, 内存软上限 128MiB
           - DDNS: ddns-scripts (LuCI 服务→动态DNS, 常驻≈0 内存; 2026-12-25 替换 ddns-go)
           - WOL: wolultra（etherwake 引擎 + 每客户端定时唤醒, 中文包齐）
