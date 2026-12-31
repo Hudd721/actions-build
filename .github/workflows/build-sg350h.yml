@@ -17,7 +17,7 @@ on:
       source_commit:
         description: "源码 commit"
         required: false
-        default: "c30d785"   # 全量 SHA: c30d78536dc16669bb247e85bb5248e023d63c21
+        default: "68a89a0"   # 全量 SHA: 68a89a0a38a1bc4015fc5a781e0146bea8cd6a6f（2027-01-01 基线升级：PON O5/EPON LLID 修复 + Wi-Fi WED 稳定性 + zmesh 漫游改进；升级历史见文件尾注释）
       config_file:
         description: "配置文件路径"
         required: true
