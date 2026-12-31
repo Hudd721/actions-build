@@ -12,7 +12,7 @@ on:
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-31 前移到 c30d78536dc16669bb247e85bb5248e023d63c21（自 cd3c1afa 一提交：c30d78536dc16669bb247e85bb5248e023d63c21 ZX279133 伴随交换 2.5G LAN 的 L2 硬件桥接卸载（0x0703, Wi-Fi SDT12 + 有线 GE/FTTR SDT1），桥内流量不再占 CPU；控制帧/内层 VLAN 仍上 CPU，PON/FTTR/ZX279132 不受影响）（此前 cd3c1afa 段：54eeb5f7 移除 WG/iptables 默认包——config 已显式补偿；34849a2c rtl8372n 解禁；luci feed bump；PLCR/OC 修复）（SR1010/SR7420 NNP offload + RTL8372N DSA，对 PON ONU 无直接影响）（自 3a27a3e 约 145 提交：zmesh AC 完整落地——独立AC模式/中兴从节点RoomPON配对/无线回程/TPDS与漫游修复；sqm-npu v6.1 硬件L4S；内核 7.3.9→7.3.10；zx279133 PON GEM/T-CONT 清理、Wi-Fi硬件桥、SEC 加密环满排队；PPPoE WAN 端口角色与 IPv6 校验和修复；NTP/dropbear 加固；新机型潮不进本固件）"
+        description: "钉住源码到指定 commit；留空跟随分支 HEAD。默认为已验证基线，升级基线时改此值（历史与理由见 workflow 注释）"
         required: false
         default: "c30d78536dc16669bb247e85bb5248e023d63c21"
       config_file:
