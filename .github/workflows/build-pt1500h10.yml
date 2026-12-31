@@ -12,7 +12,8 @@ on:
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码到指定 commit；留空跟随分支 HEAD。默认为已验证基线，升级基线时改此值（历史与理由见 workflow 注释）"
+        description: "钉住源码 commit，留空跟随 HEAD（基线说明见下方注释）"
+        # 基线 = default 值；升级历史与理由见文件尾"基线演进"注释
         required: false
         default: "0d78d9f6bc34356bd9387fb9bc8a23845d0d7b03"
       config_file:
@@ -24,19 +25,23 @@ on:
         type: boolean
         default: true
       enable_toolchain_cache:
-        description: "启用工具链缓存（指纹不变时跳过工具链编译，省 20~40 分钟）"
+        description: "启用工具链缓存（省 20~40 分钟）"
+        # 源码指纹不变时跳过工具链重编译
         type: boolean
         default: true
       overlay_modules:
-        description: "要打包进固件的 overlay 配置模块（逗号分隔，见 overlay/pt1500h10/ 目录）"
+        description: "打包的 overlay 模块（逗号分隔）"
+        # 可用模块见 overlay/pt1500h10/ 目录
         required: true
         default: "base,adguardhome,wireguard"
       housekeeping:
-        description: "清理旧 workflow runs 与本设备旧 release（保留最新 5 个，按 pt1500h10- 前缀隔离，不碰另一台设备）。默认关：release 是刷机回滚档案，只在确认不需要旧版本回滚时勾选"
+        description: "清理旧 runs 与旧 release（保留最新 5 个）"
+        # release 是刷机回滚档案；仅在确认不需要旧版回滚时勾选；按设备前缀隔离，不影响其他设备
         type: boolean
         default: false
       all_kmods:
-        description: "同时编译全部 kmod 并打包（自建 kmod 软件源用，编译时间显著增加）"
+        description: "编译全部 kmod 并打包（耗时增加）"
+        # 自建 kmod 软件源用
         type: boolean
         default: false
   # 每周日 20:00 UTC 自动跟踪上游并编译，需要时取消注释：

@@ -1,4 +1,4 @@
-name: Build Q30 Pro (padavanonly/immortalwrt-mt798x-6.6)
+name: Build Q30 Pro (fxfall/ZWRT@next)
 
 on:
   workflow_dispatch:
@@ -6,15 +6,16 @@ on:
       source_repo:
         description: "源码仓库"
         required: true
-        default: "padavanonly/immortalwrt-mt798x-6.6"
+        default: "fxfall/ZWRT"
       source_branch:
         description: "源码分支"
         required: true
-        default: "openwrt-24.10-6.6"
+        default: "next"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-20 确认：c7b9308b 的 mtk_eth_soc 在内核 6.6.133 下编不过，上游 c377f2a9（mediatek: fix hnat and ethernet drivers）为修复提交，工作流会自动剔除其携带的 999999-test-* 实验补丁"
+        description: "钉住源码 commit，留空跟随 HEAD（基线说明见下方注释）"
+        # 基线 = default 值；升级历史与理由见文件尾注释
         required: false
-        default: "c377f2a9"
+        default: "e8e63f4"
       config_file:
         description: "配置文件路径"
         required: true
@@ -24,15 +25,18 @@ on:
         type: boolean
         default: true
       enable_toolchain_cache:
-        description: "启用工具链缓存（指纹不变时跳过工具链编译，省 20~40 分钟）"
+        description: "启用工具链缓存（省 20~40 分钟）"
+        # 源码指纹不变时跳过工具链重编译
         type: boolean
         default: true
       overlay_modules:
-        description: "要打包进固件的 overlay 配置模块（逗号分隔，见 overlay/q30pro/ 目录）"
+        description: "打包的 overlay 模块（逗号分隔）"
+        # 可用模块见 overlay/q30pro/ 目录
         required: true
         default: "base,adguardhome,wireguard"
       all_kmods:
-        description: "同时编译全部 kmod 并打包（自建 kmod 软件源用，编译时间显著增加）"
+        description: "编译全部 kmod 并打包（耗时增加）"
+        # 自建 kmod 软件源用
         type: boolean
         default: false
   push:
@@ -90,9 +94,9 @@ jobs:
       - name: Clone upstream source
         id: src
         run: |
-          REPO="${{ inputs.source_repo || 'padavanonly/immortalwrt-mt798x-6.6' }}"
-          BRANCH="${{ inputs.source_branch || 'openwrt-24.10-6.6' }}"
-          PIN="${{ inputs.source_commit || 'c377f2a9' }}"
+          REPO="${{ inputs.source_repo || 'fxfall/ZWRT' }}"
+          BRANCH="${{ inputs.source_branch || 'next' }}"
+          PIN="${{ inputs.source_commit || 'e8e63f4' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
           if [ -n "$PIN" ]; then
             # GitHub 拒绝按任意历史 SHA 拉取（只允许分支/tag 尖端，实测复现
@@ -108,10 +112,6 @@ jobs:
               || { echo "ERROR: $PIN 不在 $BRANCH 近期历史中（上游可能重写过历史），请更新 source_commit 输入"; exit 1; }
             git -C zwrt checkout -q --detach "$PIN"
           fi
-          # c377f2a9 自带的 999999-test-mt798x-admav2-*.patch 是作者实验补丁
-          # （与 hnat/ethernet 修复无关，有编译风险）；其排在补丁序列最后，
-          # 删除不影响其余补丁套用
-          rm -fv zwrt/target/linux/mediatek/patches-6.6/999999-test-*.patch
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
@@ -176,7 +176,7 @@ jobs:
           done
 
       # 必须在 clone 之后恢复缓存。ccache 与 dl 拆成两个独立缓存：
-      # dl 缓存被污染时把 key 的 v2 改成 v3 丢弃重下即可，ccache 不受影响。
+      # dl 缓存被污染时把 key 的 v4 改成 v5 丢弃重下即可，ccache 不受影响。
       - name: Restore ccache
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
         uses: actions/cache@v4
@@ -192,9 +192,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: zwrt/dl
-          key: zwrt-dl-q30pro-v2-${{ github.run_id }}
+          key: zwrt-dl-q30pro-v4-${{ github.run_id }}
           restore-keys: |
-            zwrt-dl-q30pro-v2-
+            zwrt-dl-q30pro-v4-
 
       - name: Add custom feeds / plugins
         working-directory: zwrt
@@ -202,12 +202,8 @@ jobs:
           # lucky（含守护进程二进制内嵌 + LuCI 面板）：sirpdboy 打包，
           # lucky 包在编译期从 gdy666/lucky Release 拉取官方预编译二进制
           echo "src-git lucky https://github.com/sirpdboy/luci-app-lucky.git" >> feeds.conf.default
-          # luci-app-adguardhome 只存在于 immortalwrt/luci 的 master 分支，
-          # 本树的 feeds.conf.default 锁定 openwrt-24.10 分支（没有该应用）。
-          # 追加补充 feed 后用「定点安装」只取这一个包；
-          # 包解析按 feed 声明顺序取第一个提供者，24.10 主 luci feed 在前，
-          # 因此不会把 master 的其他应用混入构建。
-          echo "src-git luci_adg https://github.com/immortalwrt/luci.git;master" >> feeds.conf.default
+          # fxfall/ZWRT 的 luci feed（fxfall/luci fork）自带 luci-app-adguardhome，
+          # 无需 immortalwrt master 补充 feed（旧 padavanonly 树才需要）
 
       - name: Update & install feeds
         working-directory: zwrt
@@ -215,18 +211,12 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           ./scripts/feeds install luci-app-adguardhome
-          # master 版应用要求 adguardhome >= 0.107.73-r3，而 24.10 feed 的守护进程是
-          # 0.107.57（配套 Go 1.23 工具链；0.107.73+ 全部要求 go 1.25+，24.10 编不动）。
-          # 删掉该版本约束行，让应用接受 24.10 自带守护进程 —— 混分支场景的标准做法。
-          sed -i '/LUCI_EXTRA_DEPENDS/d' feeds/luci_adg/applications/luci-app-adguardhome/Makefile
-          # 注入简体中文 po：上游应用只有 lo 语言（无 zh_Hans），伞开关无从生成语言包。
+          # 注入简体中文 po：fxfall 的应用同样只有 lo 语言（无 zh_Hans），伞开关无从生成语言包。
           # 注入后 luci.mk 会生成 luci-i18n-adguardhome-zh-cn 并被 LUCI_LANG_zh_Hans 选中。
-          # （翻译文件与 sg350h 通用：两边是同一款应用）
-          mkdir -p feeds/luci_adg/applications/luci-app-adguardhome/po/zh_Hans
+          # （翻译文件与 sg350h 通用：两边是同一款应用，注入方式与 sg350h 工作流一致）
+          mkdir -p feeds/luci/applications/luci-app-adguardhome/po/zh_Hans
           cp "$GITHUB_WORKSPACE/i18n/luci-app-adguardhome/zh_Hans.po" \
-            feeds/luci_adg/applications/luci-app-adguardhome/po/zh_Hans/adguardhome.po
-          echo "=== 应用 Makefile 校验（EXTRA_DEPENDS 应已删除）==="
-          grep -c "LUCI_EXTRA_DEPENDS" feeds/luci_adg/applications/luci-app-adguardhome/Makefile || echo "[OK] 版本约束已移除"
+            feeds/luci/applications/luci-app-adguardhome/po/zh_Hans/adguardhome.po
           echo "[i18n] adguardhome 中文 po 已注入"
 
       - name: Apply .config
@@ -361,7 +351,7 @@ jobs:
             --title "JCG Q30 Pro 旁路由 (${{ steps.src.outputs.repo }} @ ${{ steps.src.outputs.sha }})" \
             --notes "自动云编译产物（旁路由模式）
           - 源码: ${{ steps.src.outputs.repo }} @ ${{ steps.src.outputs.sha }}
-          - 机型: JCG Q30 Pro (jcg_q30-pro, MT7981A)
+          - 机型: JCG Q30 Pro (jcg_q30-pro, MT7981B)
           - overlay 模块: ${OVERLAY_MODULES}
           - 旁路由: LAN 192.168.2.99/255.255.254.0, 网关/DNS 指向主路由 192.168.2.1
           - DHCPv4/RA 已关闭, WAN 口闲置（LAN 口接主路由 LAN）

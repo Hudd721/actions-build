@@ -8,11 +8,13 @@ on:
         required: true
         default: "fxfall/ZWRT"
       source_branch:
-        description: "源码分支（⚠ 2026-12-30 上游重构：next 已删除，仅剩 master=nnp 线；\n        原	next 线 12 月底修复未见于 master，重构意图待作者说明）"
+        description: "源码分支（上游已重构，说明见下方注释）"
+        # 2026-12-30 上游重构：next 已删除，仅剩 master=nnp 线
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码到指定 commit；留空跟随分支 HEAD。默认为已验证基线，升级基线时改此值（历史与理由见 workflow 注释）"
+        description: "钉住源码 commit，留空跟随 HEAD（基线说明见下方注释）"
+        # 基线 = default 值；升级历史与理由见文件尾注释
         required: false
         default: "c30d78536dc16669bb247e85bb5248e023d63c21"
       config_file:
@@ -20,19 +22,22 @@ on:
         required: true
         default: "configs/sg350h.config"
       enable_ccache:
-        description: "启用 ccache + dl 缓存加速（首次建缓存，之后大幅提速）"
+        description: "启用 ccache + dl 缓存加速"
         type: boolean
         default: true
       overlay_modules:
-        description: "要打包进固件的 overlay 配置模块（逗号分隔，见 overlay/sg350h/ 目录）"
+        description: "打包的 overlay 模块（逗号分隔）"
+        # 可用模块见 overlay/sg350h/ 目录
         required: true
         default: "base,adguardhome,wireguard"
       housekeeping:
-        description: "清理旧 workflow runs 与本设备旧 release（保留最新 5 个，按 sg350h- 前缀隔离，不碰另一台设备）。默认关：release 是刷机回滚档案，只在确认不需要旧版本回滚时勾选"
+        description: "清理旧 runs 与旧 release（保留最新 5 个）"
+        # release 是刷机回滚档案；仅在确认不需要旧版回滚时勾选；按设备前缀隔离，不影响其他设备
         type: boolean
         default: false
       all_kmods:
-        description: "同时编译全部 kmod 并打包（自建 kmod 软件源用，编译时间显著增加）"
+        description: "编译全部 kmod 并打包（耗时增加）"
+        # 自建 kmod 软件源用
         type: boolean
         default: false
   # 每周日 20:00 UTC（北京时间周一凌晨 4 点）自动跟踪上游并编译，需要时取消注释：
