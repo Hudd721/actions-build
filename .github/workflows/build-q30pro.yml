@@ -64,6 +64,7 @@ jobs:
         - DNS: AdGuard Home 接管 53 端口 (dnsmasq 退守 54), 管理页 :3000, admin
         - 提醒: 主路由 DHCP 下发的 DNS 建议改为 192.168.2.99
         - 插件: Lucky (含 LuCI 面板) + WireGuard + LuCI 中文界面 (Argon 主题)
+        - 时区: Asia/Shanghai
         - 刷机: factory.bin (breed/TFTP 全新刷写) / sysupgrade.bin (已刷机后升级)
       release_glob: "release/*.bin"
       kmod_tar_name: q30pro-kmods-packages

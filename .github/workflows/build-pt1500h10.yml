@@ -15,7 +15,7 @@ on:
       source_commit:
         description: "源码 commit"
         required: false
-        default: "0d78d9f6bc34356bd9387fb9bc8a23845d0d7b03"
+        default: "0d78d9f"   # 全量 SHA: 0d78d9f6bc34356bd9387fb9bc8a23845d0d7b03
       config_file:
         description: "配置文件路径"
         required: true
