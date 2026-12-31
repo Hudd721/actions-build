@@ -12,9 +12,9 @@ on:
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-31 前移到 0d78d9f（12-22 平台加固系列 7 提交 + 12-24 DMA 修复：GPHY/HiSGMII/SerDes 复位加固、WFO/RTNL 竞态、DMA SG 回收与 MIB seqlock、QoS/PIE 与组播/桥接并发、PON/BOSA 大修（dying-gasp/O5 恢复/EPON 加密/OMCI）、桥接 FDB 卸载学习态保护、ace_rx 默认改 0 修 L3QM CPU RX 缓存一致性 + WFO/WAN DeepQ 属性错配——直指大包丢包/性能异常类问题，未上机故全量采纳）"
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-31 前移到 0d78d9f6bc34356bd9387fb9bc8a23845d0d7b03（12-22 平台加固系列 7 提交 + 12-24 DMA 修复：GPHY/HiSGMII/SerDes 复位加固、WFO/RTNL 竞态、DMA SG 回收与 MIB seqlock、QoS/PIE 与组播/桥接并发、PON/BOSA 大修（dying-gasp/O5 恢复/EPON 加密/OMCI）、桥接 FDB 卸载学习态保护、ace_rx 默认改 0 修 L3QM CPU RX 缓存一致性 + WFO/WAN DeepQ 属性错配——直指大包丢包/性能异常类问题，未上机故全量采纳）"
         required: false
-        default: "0d78d9f"
+        default: "0d78d9f6bc34356bd9387fb9bc8a23845d0d7b03"
       config_file:
         description: "配置文件路径"
         required: true
@@ -99,7 +99,7 @@ jobs:
         run: |
           REPO="${{ inputs.source_repo || 'crysister/rtl9617c-immortalwrt' }}"
           BRANCH="${{ inputs.source_branch || 'master' }}"
-          PIN="${{ inputs.source_commit || '0d78d9f' }}"
+          PIN="${{ inputs.source_commit || '0d78d9f6bc34356bd9387fb9bc8a23845d0d7b03' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" src
           if [ -n "$PIN" ]; then
             # GitHub 拒绝按任意历史 SHA 拉取（只允许分支/tag 尖端，实测复现
@@ -366,13 +366,33 @@ jobs:
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             CCACHE_DIR="$PWD/.ccache" ccache -z || true
           fi
-          make -j$(nproc) || make -j1 || make -j1 V=s
+          set -o pipefail
+          make -j$(nproc) 2>&1 | tee /tmp/build.log \
+            || make -j1 2>&1 | tee -a /tmp/build.log \
+            || make -j1 V=s 2>&1 | tee -a /tmp/build.log
           df -h /
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             echo "===== ccache 命中率统计 ====="
             CCACHE_DIR="$PWD/.ccache" ccache -s || true
           fi
 
+
+      # 编译/安装失败时，从落盘日志中自动提取错误详情（apk/opkg 汇总行
+      # "N error; ..." 的具体原因在其前几十行，Actions 界面要翻很久才看得到）
+      - name: Extract install errors
+        if: failure()
+        working-directory: src
+        run: |
+          LOG=/tmp/build.log
+          [ -f "$LOG" ] || { echo "[warn] 无落盘日志，跳过提取"; exit 0; }
+          echo "===== 错误行扫描（grep） ====="
+          grep -nE "Collected errors|ERROR:|opkg_install_cmd|Cannot install|unsatisfied dependency|trying to overwrite|conflicts with" "$LOG" | tail -40 || true
+          echo "===== 汇总行前 30 行上下文 ====="
+          for ln in $(grep -nE "^[0-9]+ error; " "$LOG" | tail -3 | cut -d: -f1); do
+            start=$((ln-30)); [ "$start" -lt 1 ] && start=1
+            echo "----- 汇总行 $ln 之前 -----"
+            sed -n "${start},${ln}p" "$LOG"
+          done
       # 编译成功（哪怕后面发布失败）后回写工具链缓存：
       # 仅当工具链完成戳存在时才保存，避免把半成品存进缓存污染后续构建
       - name: Check toolchain stamp

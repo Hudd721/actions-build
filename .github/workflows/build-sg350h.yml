@@ -12,9 +12,9 @@ on:
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-31 前移到 c30d785c（自 cd3c1afa 一提交：c30d785 ZX279133 伴随交换 2.5G LAN 的 L2 硬件桥接卸载（0x0703, Wi-Fi SDT12 + 有线 GE/FTTR SDT1），桥内流量不再占 CPU；控制帧/内层 VLAN 仍上 CPU，PON/FTTR/ZX279132 不受影响）（此前 cd3c1afa 段：54eeb5f7 移除 WG/iptables 默认包——config 已显式补偿；34849a2c rtl8372n 解禁；luci feed bump；PLCR/OC 修复）（SR1010/SR7420 NNP offload + RTL8372N DSA，对 PON ONU 无直接影响）（自 3a27a3e 约 145 提交：zmesh AC 完整落地——独立AC模式/中兴从节点RoomPON配对/无线回程/TPDS与漫游修复；sqm-npu v6.1 硬件L4S；内核 7.3.9→7.3.10；zx279133 PON GEM/T-CONT 清理、Wi-Fi硬件桥、SEC 加密环满排队；PPPoE WAN 端口角色与 IPv6 校验和修复；NTP/dropbear 加固；新机型潮不进本固件）"
+        description: "钉住源码到指定 commit（留空则跟随分支 HEAD）。2026-12-31 前移到 c30d78536dc16669bb247e85bb5248e023d63c21（自 cd3c1afa 一提交：c30d78536dc16669bb247e85bb5248e023d63c21 ZX279133 伴随交换 2.5G LAN 的 L2 硬件桥接卸载（0x0703, Wi-Fi SDT12 + 有线 GE/FTTR SDT1），桥内流量不再占 CPU；控制帧/内层 VLAN 仍上 CPU，PON/FTTR/ZX279132 不受影响）（此前 cd3c1afa 段：54eeb5f7 移除 WG/iptables 默认包——config 已显式补偿；34849a2c rtl8372n 解禁；luci feed bump；PLCR/OC 修复）（SR1010/SR7420 NNP offload + RTL8372N DSA，对 PON ONU 无直接影响）（自 3a27a3e 约 145 提交：zmesh AC 完整落地——独立AC模式/中兴从节点RoomPON配对/无线回程/TPDS与漫游修复；sqm-npu v6.1 硬件L4S；内核 7.3.9→7.3.10；zx279133 PON GEM/T-CONT 清理、Wi-Fi硬件桥、SEC 加密环满排队；PPPoE WAN 端口角色与 IPv6 校验和修复；NTP/dropbear 加固；新机型潮不进本固件）"
         required: false
-        default: "c30d785c"
+        default: "c30d78536dc16669bb247e85bb5248e023d63c21"
       config_file:
         description: "配置文件路径"
         required: true
@@ -93,7 +93,7 @@ jobs:
         run: |
           REPO="${{ inputs.source_repo || 'fxfall/ZWRT' }}"
           BRANCH="${{ inputs.source_branch || 'next' }}"
-          PIN="${{ inputs.source_commit || 'c30d785c' }}"
+          PIN="${{ inputs.source_commit || 'c30d78536dc16669bb247e85bb5248e023d63c21' }}"
           git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
           if [ -n "$PIN" ]; then
             # GitHub 拒绝按任意历史 SHA 拉取，自适应加深直到 PIN 可达（与 pt1500 同规则）
@@ -301,13 +301,33 @@ jobs:
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             CCACHE_DIR="$PWD/.ccache" ccache -z || true
           fi
-          make -j$(nproc) || make -j1 || make -j1 V=s
+          set -o pipefail
+          make -j$(nproc) 2>&1 | tee /tmp/build.log \
+            || make -j1 2>&1 | tee -a /tmp/build.log \
+            || make -j1 V=s 2>&1 | tee -a /tmp/build.log
           df -h /
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             echo "===== ccache 命中率统计 ====="
             CCACHE_DIR="$PWD/.ccache" ccache -s || true
           fi
 
+
+      # 编译/安装失败时，从落盘日志中自动提取错误详情（apk/opkg 汇总行
+      # "N error; ..." 的具体原因在其前几十行，Actions 界面要翻很久才看得到）
+      - name: Extract install errors
+        if: failure()
+        working-directory: src
+        run: |
+          LOG=/tmp/build.log
+          [ -f "$LOG" ] || { echo "[warn] 无落盘日志，跳过提取"; exit 0; }
+          echo "===== 错误行扫描（grep） ====="
+          grep -nE "Collected errors|ERROR:|opkg_install_cmd|Cannot install|unsatisfied dependency|trying to overwrite|conflicts with" "$LOG" | tail -40 || true
+          echo "===== 汇总行前 30 行上下文 ====="
+          for ln in $(grep -nE "^[0-9]+ error; " "$LOG" | tail -3 | cut -d: -f1); do
+            start=$((ln-30)); [ "$start" -lt 1 ] && start=1
+            echo "----- 汇总行 $ln 之前 -----"
+            sed -n "${start},${ln}p" "$LOG"
+          done
       - name: List firmware output
         run: |
           echo "=== bin/targets/zte/zx279133/ ==="
