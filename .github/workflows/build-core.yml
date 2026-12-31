@@ -1,0 +1,493 @@
+name: Build core (reusable)
+
+# ============================================================
+# 公共编译流水线：三台设备（pt1500h10 / sg350h / q30pro）共用。
+# 设备差异全部收敛为参数 + 两个钩子脚本：
+#   .github/scripts/device/feeds-<device_id>.sh   （feeds 阶段：内嵌包/feed 行/po 注入/锁版本）
+#   .github/scripts/device/verify-<device_id>.sh  （defconfig 后：自愈注入 + 关键配置校验）
+# 新增设备 = 新增一个壳 workflow + 两个钩子脚本，不改本文件。
+# 修改本文件 = 三台设备同时生效，杜绝改一处漏一处。
+# ============================================================
+
+on:
+  workflow_call:
+    inputs:
+      # ---- 设备标识 ----
+      device_id:
+        description: "设备 ID（tag 前缀 / 缓存 key）"
+        required: true
+        type: string
+      device_model:
+        description: "机型 profile（artifact 名）"
+        required: true
+        type: string
+      artifact_prefix:
+        description: "artifact 名前缀"
+        required: true
+        type: string
+      target_dir:
+        description: "产物目录 bin/targets/ 下的子路径"
+        required: true
+        type: string
+      linux_target:
+        description: "target/linux/ 子目录（工具链指纹用，如 taurus/zte/mediatek）"
+        required: true
+        type: string
+      fw_title:
+        description: "release 标题前缀"
+        required: true
+        type: string
+      fw_notes:
+        description: "release notes 设备描述（多行，不含动态行）"
+        required: true
+        type: string
+      release_glob:
+        description: "release 附件 glob"
+        required: true
+        type: string
+      kmod_tar_name:
+        description: "all_kmods 时 kmod 源 tar 文件名"
+        required: true
+        type: string
+      # ---- 源码 ----
+      source_repo:
+        required: true
+        type: string
+      source_branch:
+        required: true
+        type: string
+      source_commit:
+        description: "留空跟随分支 HEAD"
+        required: false
+        default: ""
+        type: string
+      config_file:
+        required: true
+        type: string
+      # ---- 机型守卫（clone 后校验机型定义存在，如 zte 的 pon-onus.mk）----
+      guard_file:
+        description: "机型守卫文件（相对源码树，留空跳过）"
+        required: false
+        default: ""
+        type: string
+      guard_pattern:
+        description: "机型守卫 grep 模式"
+        required: false
+        default: ""
+        type: string
+      # ---- 可选能力 ----
+      enable_ccache:
+        required: false
+        default: true
+        type: boolean
+      enable_toolchain_cache:
+        required: false
+        default: false
+        type: boolean
+      toolchain_key_prefix:
+        description: "工具链缓存 key 前缀（保持与历史 key 一致可复用旧缓存）"
+        required: false
+        default: ""
+        type: string
+      all_kmods:
+        required: false
+        default: false
+        type: boolean
+      housekeeping:
+        required: false
+        default: false
+        type: boolean
+      overlay_modules:
+        required: false
+        default: "base,adguardhome,wireguard"
+        type: string
+      rust_target:
+        description: "需要安装的 Rust 交叉编译 target，留空跳过"
+        required: false
+        default: ""
+        type: string
+      adg_prebuilt:
+        description: "注入官方预编译 AdGuardHome（Plan B）"
+        required: false
+        default: false
+        type: boolean
+      lucky_prebuilt:
+        description: "注入官方预编译 lucky（Plan B）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ inputs.device_model }} firmware
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    env:
+      DEVICE: ${{ inputs.device_id }}
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: file_macro,locale,time_macros
+      CCACHE_MAXSIZE: 4G
+
+    steps:
+      - name: Checkout config repo (actions-build)
+        uses: actions/checkout@v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/lib/jvm || true
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext \
+            gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 \
+            libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev \
+            lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 \
+            python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons \
+            squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd \
+            zlib1g-dev zstd
+
+      - name: Install Rust cross-compile target
+        if: inputs.rust_target != ''
+        run: |
+          rustup target add ${{ inputs.rust_target }}
+          rustup target list --installed
+
+      - name: Clone upstream source
+        id: src
+        run: |
+          REPO="${{ inputs.source_repo }}"
+          BRANCH="${{ inputs.source_branch }}"
+          PIN="${{ inputs.source_commit }}"
+          git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" src
+          if [ -n "$PIN" ]; then
+            # GitHub 拒绝按任意历史 SHA 拉取（只允许分支/tag 尖端，实测复现
+            # "couldn't find remote ref"），改用自适应加深：向历史回溯直到 PIN 可达
+            echo "钉住源码到 commit: $PIN（浅历史自适应加深）"
+            DEPTH=8
+            for _ in 1 2 3 4 5 6; do
+              git -C src cat-file -e "$PIN^{commit}" 2>/dev/null && break
+              git -C src fetch -q --deepen=$DEPTH origin "$BRANCH" || true
+              DEPTH=$((DEPTH * 2))
+            done
+            git -C src cat-file -e "$PIN^{commit}" 2>/dev/null \
+              || { echo "ERROR: $PIN 不在 $BRANCH 近期历史中（上游可能重写过历史），请更新 source_commit 输入"; exit 1; }
+            git -C src checkout -q --detach "$PIN"
+          fi
+          # 机型守卫（可选）：上游结构变动时在 clone 阶段即失败，不烧编译时间
+          if [ -n "${{ inputs.guard_file }}" ]; then
+            grep -q "${{ inputs.guard_pattern }}" "src/${{ inputs.guard_file }}" \
+              || { echo "ERROR: 机型定义缺失（${{ inputs.guard_file }} 未匹配 ${{ inputs.guard_pattern }}），上游结构可能变动"; exit 1; }
+            echo "[OK] 机型守卫通过: ${{ inputs.guard_pattern }}"
+          fi
+          SHA=$(git -C src rev-parse --short HEAD)
+          DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "repo=${REPO}@${BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "tag=${{ inputs.device_id }}-${DATE}-${SHA}-r${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      # =========================================================
+      # 工具链指纹：tools/ + toolchain/ + 目标平台定义的文件级哈希。
+      # 指纹不变 → 命中缓存跳过 tools+工具链编译；
+      # 指纹变化（升级源码/内核版本）→ 未命中 → 正常编译并回写新缓存。
+      # 刻意排除 files-*/ patches-*/ dts/ 等纯内核内容：
+      # 内核驱动修改不该触发工具链重编（内核头文件来自 linux tarball 版本）。
+      # =========================================================
+      - name: Compute toolchain fingerprint
+        id: tc
+        if: inputs.enable_toolchain_cache
+        working-directory: src
+        run: |
+          FP="$(
+            {
+              find tools toolchain include -type f -print0 2>/dev/null \
+                | LC_ALL=C sort -z | xargs -0 md5sum 2>/dev/null
+              for f in target/linux/${{ inputs.linux_target }}/Makefile target/linux/${{ inputs.linux_target }}/config-*; do
+                [ -f "$f" ] && md5sum "$f"
+              done
+            } | md5sum | cut -c1-16
+          )"
+          echo "fingerprint=${FP}" >> "$GITHUB_OUTPUT"
+          echo "工具链指纹: ${FP}"
+
+      # 四块缺一不可（只恢复 staging_dir 而没有 build_dir/host 的戳记时，
+      # make 会重编全部 tools 进而把工具链判为过期 → "假命中"白烧 40 分钟）：
+      #   staging_dir/host / staging_dir/toolchain-* / build_dir/toolchain-* / build_dir/host
+      - name: Restore toolchain cache
+        id: tc_cache
+        if: inputs.enable_toolchain_cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            src/staging_dir/host
+            src/staging_dir/toolchain-*
+            src/build_dir/toolchain-*
+            src/build_dir/host
+          key: ${{ inputs.toolchain_key_prefix || inputs.device_id }}-toolchain-v1-${{ steps.tc.outputs.fingerprint }}
+          # 刻意不配 restore-keys 前缀兜底：指纹不同 = 工具链确实变了，
+          # 复用旧戳记会导致产物错乱，宁可全量重编。
+
+      # 源码是本次刚 clone 的（mtime=现在），缓存里的戳记是几天前，
+      # make 按 "prereq 比 target 新就重编" 会全部重编。分两批 touch：
+      #   普通文件 → 现在；戳记 → 未来（now+6h），掐断 prepared 链条。
+      - name: Fix cache timestamps
+        if: inputs.enable_toolchain_cache && steps.tc_cache.outputs.cache-matched-key != ''
+        working-directory: src
+        run: |
+          DIRS="staging_dir/host build_dir/host"
+          for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
+
+          FUT=$(date -d 'now + 6 hours' '+%Y-%m-%d %H:%M:%S')
+          echo "戳记统一推到: ${FUT}"
+
+          find $DIRS -type f \
+            ! -path '*/stamp/*' ! -name '.built*' ! -name '.configured*' \
+            ! -name '.prepared*' ! -name '.installed*' \
+            -exec touch -h {} + 2>/dev/null || true
+
+          find $DIRS \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' \
+               -o -name '.prepared*' -o -name '.installed*' \) \
+            -exec touch -h -d "$FUT" {} + 2>/dev/null || true
+
+          for f in staging_dir/.prepared staging_dir/host/.prepared; do
+            [ -e "$f" ] && touch -h -d "$FUT" "$f" || true
+          done
+
+      # 必须在 clone 之后恢复缓存。ccache 与 dl 拆成两个独立缓存：
+      # dl 缓存一旦被污染（如 go-mod-cache 下载不完整导致 Go 包编译
+      # 报 "no required module provides package .../internal/xsocket"），
+      # 把 dl key 的 v4 改成 v5 即可丢弃坏缓存重下，ccache 不受影响。
+      - name: Restore ccache
+        if: inputs.enable_ccache
+        uses: actions/cache@v4
+        with:
+          path: src/.ccache
+          key: zwrt-ccache-${{ inputs.device_id }}-${{ hashFiles(inputs.config_file) }}-${{ github.run_id }}
+          restore-keys: |
+            zwrt-ccache-${{ inputs.device_id }}-${{ hashFiles(inputs.config_file) }}-
+            zwrt-ccache-${{ inputs.device_id }}-
+
+      - name: Restore dl cache
+        if: inputs.enable_ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: src/dl
+          key: zwrt-dl-${{ inputs.device_id }}-v4-${{ github.run_id }}
+          restore-keys: |
+            zwrt-dl-${{ inputs.device_id }}-v4-
+
+      # ---- 设备钩子：feeds 阶段差异（内嵌包 / feed 行 / po 注入 / 锁版本）----
+      # update -a 之后、install -a 之前执行：钩子可安全操作 feeds/ 与 package/
+      - name: Device feeds hook
+        working-directory: src
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/.github/scripts/device/feeds-${{ inputs.device_id }}.sh" ]; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/device/feeds-${{ inputs.device_id }}.sh" "$(pwd)"
+          else
+            echo "[device feeds hook] 无脚本，跳过"
+          fi
+
+      - name: Update & install feeds
+        working-directory: src
+        run: |
+          ./scripts/feeds update -a
+          bash "$GITHUB_WORKSPACE/.github/scripts/device/feeds-${{ inputs.device_id }}.sh" "$(pwd)" feeds-post
+          ./scripts/feeds install -a
+
+      - name: Apply .config
+        env:
+          CONFIG_FILE: ${{ inputs.config_file }}
+          ENABLE_CCACHE: ${{ inputs.enable_ccache }}
+          ALL_KMODS: ${{ inputs.all_kmods }}
+        run: |
+          cp "${CONFIG_FILE}" src/.config
+          if [ "${ENABLE_CCACHE}" = "true" ]; then
+            # CONFIG_CCACHE 依赖 CONFIG_DEVEL，两行必须同时写，否则被 defconfig 清除
+            printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> src/.config
+          fi
+          if [ "${ALL_KMODS}" = "true" ]; then
+            # 全部内核模块编译为模块（不打入固件），与固件同一 vermagic，供自建 kmod 源使用
+            echo "CONFIG_ALL_KMODS=y" >> src/.config
+          fi
+          cd src
+          make defconfig
+
+      # ---- 设备钩子：defconfig 后自愈注入 + 关键配置校验 ----
+      - name: Device verify hook
+        working-directory: src
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/device/verify-${{ inputs.device_id }}.sh" "$(pwd)"
+
+      # overlay 配置注入：overlay/<device_id>/<模块>/files/ → src/files/
+      - name: Apply overlay (runtime customization)
+        env:
+          OVERLAY_MODULES: ${{ inputs.overlay_modules }}
+        run: |
+          IFS=',' read -ra MODS <<< "${OVERLAY_MODULES}"
+          for m in "${MODS[@]}"; do
+            m="$(echo "$m" | xargs)"
+            src="$GITHUB_WORKSPACE/overlay/${DEVICE}/$m/files"
+            if [ -d "$src" ]; then
+              mkdir -p src/files
+              cp -a "$src/." src/files/
+              echo "[overlay] 已应用模块: $m"
+            else
+              echo "[overlay] 跳过不存在的模块: $m ($src 不存在)"
+            fi
+          done
+          chmod +x src/files/etc/uci-defaults/* 2>/dev/null || true
+          echo "=== 最终 overlay 文件清单 ==="
+          find src/files -type f 2>/dev/null | sort
+
+      # ---- 预编译二进制注入（Plan B，绕开 go-mod-cache 病根）----
+      - name: Inject prebuilt AdGuardHome
+        if: inputs.adg_prebuilt
+        run: bash .github/scripts/inject-adguardhome.sh src
+
+      - name: Inject prebuilt lucky
+        if: inputs.lucky_prebuilt
+        run: bash .github/scripts/inject-lucky.sh src
+
+      - name: Download all sources
+        working-directory: src
+        run: |
+          make download -j$(nproc) || make download -j1 V=s
+          find dl -size -1024c -exec rm -f {} \; 2>/dev/null || true
+          df -h /
+
+      - name: Build firmware
+        working-directory: src
+        env:
+          ENABLE_CCACHE: ${{ inputs.enable_ccache }}
+        run: |
+          if [ "${ENABLE_CCACHE}" = "true" ]; then
+            CCACHE_DIR="$PWD/.ccache" ccache -z || true
+          fi
+          set -o pipefail
+          make -j$(nproc) 2>&1 | tee /tmp/build.log \
+            || make -j1 2>&1 | tee -a /tmp/build.log \
+            || make -j1 V=s 2>&1 | tee -a /tmp/build.log
+          df -h /
+          if [ "${ENABLE_CCACHE}" = "true" ]; then
+            echo "===== ccache 命中率统计 ====="
+            CCACHE_DIR="$PWD/.ccache" ccache -s || true
+          fi
+
+      # 编译/安装失败时，从落盘日志中自动提取错误详情（apk/opkg 汇总行
+      # "N error; ..." 的具体原因在其前几十行，Actions 界面要翻很久才看得到）
+      - name: Extract install errors
+        if: failure()
+        working-directory: src
+        run: |
+          LOG=/tmp/build.log
+          [ -f "$LOG" ] || { echo "[warn] 无落盘日志，跳过提取"; exit 0; }
+          echo "===== 错误行扫描（grep） ====="
+          grep -nE "Collected errors|ERROR:|opkg_install_cmd|Cannot install|unsatisfied dependency|trying to overwrite|conflicts with" "$LOG" | tail -40 || true
+          echo "===== 汇总行前 30 行上下文 ====="
+          for ln in $(grep -nE "^[0-9]+ error; " "$LOG" | tail -3 | cut -d: -f1); do
+            start=$((ln-30)); [ "$start" -lt 1 ] && start=1
+            echo "----- 汇总行 $ln 之前 -----"
+            sed -n "${start},${ln}p" "$LOG"
+          done
+
+      # 编译成功（哪怕后面发布失败）后回写工具链缓存：
+      # 仅当工具链完成戳存在时才保存，避免把半成品存进缓存污染后续构建
+      - name: Check toolchain stamp
+        id: tcok
+        if: always() && inputs.enable_toolchain_cache
+        working-directory: src
+        run: |
+          if ls staging_dir/toolchain-*/stamp/.gcc_final_installed >/dev/null 2>&1; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "✅ 工具链完成戳存在，可保存缓存"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::工具链完成戳不存在，跳过缓存保存"
+          fi
+
+      - name: Save toolchain cache
+        if: >-
+          always()
+          && inputs.enable_toolchain_cache
+          && steps.tcok.outputs.ok == 'true'
+          && steps.tc.outputs.fingerprint != ''
+          && steps.tc_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            src/staging_dir/host
+            src/staging_dir/toolchain-*
+            src/build_dir/toolchain-*
+            src/build_dir/host
+          key: ${{ inputs.toolchain_key_prefix || inputs.device_id }}-toolchain-v1-${{ steps.tc.outputs.fingerprint }}
+
+      - name: List firmware output
+        run: |
+          echo "=== bin/targets/${{ inputs.target_dir }}/ ==="
+          ls -lh src/bin/targets/${{ inputs.target_dir }}/
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact_prefix }}-${{ steps.src.outputs.sha }}
+          path: src/bin/targets/${{ inputs.target_dir }}/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Collect release files (firmware + optional kmod feed)
+        env:
+          ALL_KMODS: ${{ inputs.all_kmods }}
+        run: |
+          mkdir -p release
+          find src/bin/targets/${{ inputs.target_dir }} -maxdepth 1 -type f -exec cp -v {} release/ \;
+          if [ "${ALL_KMODS}" = "true" ] && [ -d src/bin/targets/${{ inputs.target_dir }}/packages ]; then
+            tar -C src/bin/targets/${{ inputs.target_dir }} -cf - packages \
+              | zstd -T0 -9 -o release/${{ inputs.kmod_tar_name }}.tar.zst
+          fi
+          ls -lh release/
+
+      - name: Create release with firmware images
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OVERLAY_MODULES: ${{ inputs.overlay_modules }}
+        run: |
+          TAG="${{ steps.src.outputs.tag }}"
+          NOTES="自动云编译产物
+          - 源码: ${{ steps.src.outputs.repo }} @ ${{ steps.src.outputs.sha }}
+          - overlay 模块: ${OVERLAY_MODULES}
+          ${{ inputs.fw_notes }}"
+          gh release create "$TAG" \
+            --title "${{ inputs.fw_title }} (${{ steps.src.outputs.repo }} @ ${{ steps.src.outputs.sha }})" \
+            --notes "$NOTES" \
+            --prerelease=false \
+            ${{ inputs.release_glob }} || \
+          echo "WARN: release creation failed, firmware is still available in artifacts"
+
+      # 只在构建成功后写 dl 缓存：失败/取消的运行不再产生半成品快照，从机制上
+      # 杜绝 go-mod-cache 残缺反复翻车
+      - name: Save dl cache (success only)
+        if: success() && inputs.enable_ccache
+        uses: actions/cache/save@v4
+        with:
+          path: src/dl
+          key: zwrt-dl-${{ inputs.device_id }}-v4-${{ github.run_id }}
+
+      # ===== 仓库维护（可选，默认关）=====
+      # 按设备 tag 前缀隔离，各留最新 5 个 release；runs 保留最近 8 次
+      - name: Housekeeping (delete old runs & releases)
+        if: (!cancelled()) && inputs.housekeeping
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/housekeeping.sh" "${{ inputs.device_id }}-"

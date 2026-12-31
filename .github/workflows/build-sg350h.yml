@@ -1,5 +1,8 @@
 name: Build SG350H (fxfall/ZWRT)
 
+# 设备壳：差异参数 + 触发入口；流水线本体在 build-core.yml
+# push 自动触发已移除（2026-12-25）：push 事件拿不到输入值会退回旧备用钉，
+# 产出旧版 release 造成混淆（r44/55 事故根因）
 on:
   workflow_dispatch:
     inputs:
@@ -8,13 +11,11 @@ on:
         required: true
         default: "fxfall/ZWRT"
       source_branch:
-        description: "源码分支（上游已重构，说明见下方注释）"
-        # 2026-12-30 上游重构：next 已删除，仅剩 master=nnp 线
+        description: "源码分支"
         required: true
         default: "master"
       source_commit:
-        description: "钉住源码 commit，留空跟随 HEAD（基线说明见下方注释）"
-        # 基线 = default 值；升级历史与理由见文件尾注释
+        description: "源码 commit"
         required: false
         default: "c30d78536dc16669bb247e85bb5248e023d63c21"
       config_file:
@@ -22,28 +23,21 @@ on:
         required: true
         default: "configs/sg350h.config"
       enable_ccache:
-        description: "启用 ccache + dl 缓存加速"
+        description: "启用 ccache 加速"
         type: boolean
         default: true
       overlay_modules:
-        description: "打包的 overlay 模块（逗号分隔）"
-        # 可用模块见 overlay/sg350h/ 目录
+        description: "overlay 模块"
         required: true
         default: "base,adguardhome,wireguard"
       housekeeping:
-        description: "清理旧 runs 与旧 release（保留最新 5 个）"
-        # release 是刷机回滚档案；仅在确认不需要旧版回滚时勾选；按设备前缀隔离，不影响其他设备
+        description: "清理旧 runs/release"
         type: boolean
         default: false
       all_kmods:
-        description: "编译全部 kmod 并打包（耗时增加）"
-        # 自建 kmod 软件源用
+        description: "编译全部 kmod"
         type: boolean
         default: false
-  # 每周日 20:00 UTC（北京时间周一凌晨 4 点）自动跟踪上游并编译，需要时取消注释：
-  # schedule:
-  #   - cron: "0 20 * * 0"
-  # push 自动触发已移除（2026-12-25）：上传文件曾自动开跑，且 push 事件拿不到输入值会退回旧备用钉，产出旧版 release 造成混淆（r44/55 事故根因）
 
 permissions:
   contents: write
@@ -54,368 +48,42 @@ concurrency:
 
 jobs:
   build:
-    name: Build star_sg350h firmware
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-
-    env:
-      DEVICE: sg350h
-      # 按编译器内容哈希校验（CI 每次重建 toolchain 时间戳不同，
-      # 默认 mtime 校验会导致缓存全失效）
-      CCACHE_COMPILERCHECK: content
-      CCACHE_SLOPPINESS: file_macro,locale,time_macros
-      # 限制 ccache 容量，避免超出 GitHub 仓库 10 GB 缓存总额
-      CCACHE_MAXSIZE: 4G
-
-    steps:
-      - name: Checkout config repo (actions-build)
-        uses: actions/checkout@v4
-
-      - name: Free up disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/lib/jvm || true
-          sudo docker image prune -a -f >/dev/null 2>&1 || true
-          sudo apt-get clean
-          df -h /
-
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update -y
-          sudo apt-get install -y --no-install-recommends \
-            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext \
-            gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 \
-            libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
-            libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev \
-            lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 \
-            python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons \
-            squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd \
-            zlib1g-dev zstd
-
-      - name: Clone upstream source
-        id: src
-        run: |
-          REPO="${{ inputs.source_repo || 'fxfall/ZWRT' }}"
-          BRANCH="${{ inputs.source_branch || 'next' }}"
-          PIN="${{ inputs.source_commit || 'c30d78536dc16669bb247e85bb5248e023d63c21' }}"
-          git clone --depth=1 -b "$BRANCH" "https://github.com/$REPO.git" zwrt
-          if [ -n "$PIN" ]; then
-            # GitHub 拒绝按任意历史 SHA 拉取，自适应加深直到 PIN 可达（与 pt1500 同规则）
-            echo "钉住源码到 commit: $PIN（浅历史自适应加深）"
-            DEPTH=16
-            for _ in 1 2 3 4 5 6; do
-              git -C zwrt cat-file -e "$PIN^{commit}" 2>/dev/null && break
-              git -C zwrt fetch -q --deepen=$DEPTH origin "$BRANCH" || true
-              DEPTH=$((DEPTH * 2))
-            done
-            git -C zwrt cat-file -e "$PIN^{commit}" 2>/dev/null \
-              || { echo "ERROR: $PIN 不在 $BRANCH 近期历史中，请更新 source_commit 输入"; exit 1; }
-            git -C zwrt checkout -q --detach "$PIN"
-          fi
-          # 机型守卫：master 线机型定义在 target/linux/zte/image/pon-onus.mk
-          grep -q "Device/star_sg350h" zwrt/target/linux/zte/image/pon-onus.mk \
-            || { echo "ERROR: master 线未找到 star_sg350h 机型定义，上游结构可能再次变动"; exit 1; }
-          echo "[OK] star_sg350h 机型定义存在"
-          SHA=$(git -C zwrt rev-parse --short HEAD)
-          DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
-          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
-          echo "repo=${REPO}@${BRANCH}" >> "$GITHUB_OUTPUT"
-          echo "tag=sg350h-${DATE}-${SHA}-r${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-
-      # 必须在 clone 之后恢复缓存。ccache 与 dl 拆成两个独立缓存：
-      # dl 缓存一旦被污染（如 go-mod-cache 下载不完整导致 Go 包编译
-      # 报 "no required module provides package .../internal/xsocket"），
-      # 把 dl key 的 v2 改成 v3 即可丢弃坏缓存重下，ccache 不受影响。
-      - name: Restore ccache
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-        uses: actions/cache@v4
-        with:
-          path: zwrt/.ccache
-          key: zwrt-ccache-sg350h-${{ hashFiles('configs/sg350h.config') }}-${{ github.run_id }}
-          restore-keys: |
-            zwrt-ccache-sg350h-${{ hashFiles('configs/sg350h.config') }}-
-            zwrt-ccache-sg350h-
-
-      - name: Restore dl cache
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-        uses: actions/cache/restore@v4
-        with:
-          path: zwrt/dl
-          # v3：v2 缓存被污染（残缺的 go-mod-cache 快照，ADG 等依赖的 internal/
-          # 子包缺失），升版本号强制重建干净的模块缓存，与 pt1500h10 同款处置
-          key: zwrt-dl-sg350h-v4-${{ github.run_id }}
-          restore-keys: |
-            zwrt-dl-sg350h-v4-
-
-      - name: Add custom feeds / plugins (optional)
-        working-directory: zwrt
-        run: |
-          # EasyMesh R2（prplMesh 6.2.0 + 盲插自动接管脚本）：fxfall 2026-12-18 新发布的
-          # 实验 feed。不想用的话删掉这一行 + configs/sg350h.config 里的 prplmesh 两行即可
-          echo "src-git zmesh https://github.com/fxfall/zmesh-prplmesh.git" >> feeds.conf.default
-
-          # 内嵌 Lusion 主题（2026-12-31 用户指定，替代 vantage，configs/sg350h.config 4.4；lusion 仓库根即
-          # 包体，自带 /etc/config/lusion 与 uci-defaults 85_luci-theme-lusion，
-          # 首启自动切换默认主题。依赖 rpcd-mod-ucode/ucode-mod-* 树内已齐）
-          # 注：GitHub 拒绝按历史 SHA 拉取，下面 checkout 仅在 SHA==tip 时生效；
-          #     上游前进后如需钉旧版，把 clone 换成带 --unshallow 的方式
-          git clone -q --depth=1 https://github.com/cheneylaw/luci-theme-lusion.git /tmp/lusion-src
-          (cd /tmp/lusion-src && git checkout -q dabed6801799adaa889aa562d7524cd038aafb89) \
-            || echo "[warn] lusion 已前进到 $(git -C /tmp/lusion-src rev-parse --short HEAD)，编译沿用最新"
-          rm -rf package/luci-theme-lusion && mkdir -p package/luci-theme-lusion
-          cp -a /tmp/lusion-src/. package/luci-theme-lusion/
-
-
-      - name: Update & install feeds
-        working-directory: zwrt
-        run: |
-          # 内嵌 VIKINGYFY 两应用（v24：feed 方式触发 scripts/feeds 静默 exit 1，
-          # 改用 vantage 同款内嵌模式——package/ 树内嵌包天然优先于同名 feed 包，
-          # miniupnpd 内嵌版(20261222+租期补丁)自动压过 packages feed 的 2.3.11）
-          # 注：GitHub 拒绝按历史 SHA 拉取，checkout 仅在 SHA==tip 时生效，
-          #     上游前进后沿用最新（ wolultra/miniupnpd 均为活跃维护的独立应用，漂移风险低）
-          git clone -q --depth=1 https://github.com/VIKINGYFY/packages.git /tmp/vk-src
-          (cd /tmp/vk-src && git checkout -q c7ccfed34777) \
-            || echo "[warn] VIKINGYFY 已前进到 $(git -C /tmp/vk-src rev-parse --short HEAD)，编译沿用最新"
-          rm -rf package/luci-app-wolultra package/miniupnpd
-          cp -a /tmp/vk-src/luci-app-wolultra package/
-          cp -a /tmp/vk-src/miniupnpd package/
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a
-          # 注：ADG 自 v18 起切 Plan B（预编译注入），feed 版 adguardhome 与
-          # 自制 zh po 注入已退役（go-mod-cache 三次残缺翻车，根治见
-          # .github/scripts/inject-adguardhome.sh 头注）。i18n/ 目录的
-          # zh_Hans.po 保留存档，不再参与构建。
-
-      - name: Apply .config
-        env:
-          CONFIG_FILE: ${{ inputs.config_file || 'configs/sg350h.config' }}
-          ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-          ALL_KMODS: ${{ inputs.all_kmods || false }}
-        run: |
-          cp "${CONFIG_FILE}" zwrt/.config
-          if [ "${ENABLE_CCACHE}" = "true" ]; then
-            # CONFIG_CCACHE 依赖 CONFIG_DEVEL，两行必须同时写，
-            # 否则 make defconfig 会静默清除
-            printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> zwrt/.config
-          fi
-          if [ "${ALL_KMODS}" = "true" ]; then
-            # 全部内核模块编译为模块（不打入固件镜像），与本次固件
-            # 共享同一签名密钥与 vermagic，供自建 kmod 软件源使用
-            echo "CONFIG_ALL_KMODS=y" >> zwrt/.config
-          fi
-          cd zwrt
-          make defconfig
-          # 主题自愈（2026-12-31 换 Lusion）：config 旧版仍写 vantage 行时，
-          # vantage 非内嵌包将被 defconfig 清除，workflow 侧重注 lusion 行
-          if ! grep -q "^CONFIG_PACKAGE_luci-theme-lusion=y" .config; then
-            echo "WARN: luci-theme-lusion 未随 config 进入 .config, workflow 侧自愈注入"
-            echo "CONFIG_PACKAGE_luci-theme-lusion=y" >> .config
-            make defconfig
-          fi
-          # WG 三件套自愈：54eeb5f7 后 ZTE target 不再 select，config 显式行
-          # 依赖仓库 configs/sg350h.config 是否为最新版；defconfig 后缺失则
-          # 从 workflow 侧重注一次再规范化（若包定义被上游删除，defconfig
-          # 会二次清除，随后校验失败并输出诊断——即真正的上游级问题）
-          if ! grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config; then
-            echo "WARN: kmod-wireguard 未随 config 进入 .config, workflow 侧自愈注入"
-            for pkg in kmod-wireguard wireguard-tools luci-proto-wireguard; do
-              grep -q "^CONFIG_PACKAGE_${pkg}=y" .config || echo "CONFIG_PACKAGE_${pkg}=y" >> .config
-            done
-            printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> .config
-            make defconfig
-          fi
-          echo "=== 关键配置校验 ==="
-          grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y" .config || { echo "MISSING: device profile"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-theme-lusion=y" .config || { echo "MISSING: luci-theme-lusion (主题, workflow 内嵌)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-fwupdate=y" .config || { echo "WARN: luci-app-fwupdate not selected (OTA 不可用)"; }
-          grep -q "^CONFIG_PACKAGE_prplmesh=y" .config || { echo "WARN: prplmesh (EasyMesh) not selected — 检查 zmesh feed 是否正常"; }
-          grep -q "^CONFIG_PACKAGE_prplmesh-helper=y" .config || { echo "WARN: prplmesh-helper not selected"; }
-          grep -q "^CONFIG_PACKAGE_etherwake=y" .config || { echo "MISSING: etherwake (WOL)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-wolultra=y" .config || { echo "MISSING: luci-app-wolultra (WOL 面板)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_zmeshd=y" .config || { echo "MISSING: zmeshd (ZMesh AC 主控)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-zmesh=y" .config || { echo "MISSING: luci-app-zmesh (Mesh 组网页面)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_miniupnpd-nftables=y" .config || { echo "MISSING: miniupnpd-nftables (UPnP，默认关闭)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-upnp=y" .config || { echo "MISSING: luci-app-upnp (UPnP 面板)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_vnstat2=y" .config || { echo "MISSING: vnstat2 (流量统计)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-vnstat2=y" .config || { echo "MISSING: luci-app-vnstat2 (流量统计面板)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-i18n-wolultra-zh-cn=y" .config || { echo "MISSING: luci-i18n-wolultra-zh-cn (WOL 中文包)"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-app-samba4=y" .config || { echo "MISSING: luci-app-samba4 (Samba4)"; exit 1; }
-          # WG 三件套显式校验（上游 54eeb5f7 移除 ZTE target 默认包，必须 config 显式声明）
-          grep -q "^CONFIG_PACKAGE_kmod-wireguard=y" .config || {
-            echo "MISSING: kmod-wireguard (自愈注入后仍缺失 = 包定义可能被上游移除)"
-            echo "--- 诊断: .config 中 wireguard 相关行 ---"
-            grep -i wireguard .config || echo "(.config 中无任何 wireguard 符号)"
-            echo "--- 诊断: 树内包定义存在性 ---"
-            grep -rn "KernelPackage/wireguard$" package/kernel/linux/modules/ 2>/dev/null || echo "(kmod-wireguard 包定义不在树内)"
-            exit 1
-          }
-          grep -q "^CONFIG_PACKAGE_wireguard-tools=y" .config || { echo "MISSING: wireguard-tools"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_luci-proto-wireguard=y" .config || { echo "MISSING: luci-proto-wireguard"; exit 1; }
-          grep -q "^CONFIG_PACKAGE_samba4-server=y" .config || { echo "MISSING: samba4-server"; exit 1; }
-          echo "[OK] star_sg350h 配置校验通过"
-
-      # =========================================================
-      # overlay 配置注入：把 overlay/sg350h/<模块>/files/ 合并进
-      # 源码树 zwrt/files/（OpenWrt 原生 rootfs 覆盖层，构建期写入镜像）。
-      # 模块清单由 dispatch 参数 overlay_modules 控制，按需选用。
-      # =========================================================
-      - name: Apply overlay (runtime customization)
-        env:
-          OVERLAY_MODULES: ${{ inputs.overlay_modules || 'base,adguardhome,wireguard' }}
-        run: |
-          IFS=',' read -ra MODS <<< "${OVERLAY_MODULES}"
-          for m in "${MODS[@]}"; do
-            m="$(echo "$m" | xargs)"
-            src="$GITHUB_WORKSPACE/overlay/${DEVICE}/$m/files"
-            if [ -d "$src" ]; then
-              mkdir -p zwrt/files
-              cp -a "$src/." zwrt/files/
-              echo "[overlay] 已应用模块: $m"
-            else
-              echo "[overlay] 跳过不存在的模块: $m ($src 不存在)"
-            fi
-          done
-          chmod +x zwrt/files/etc/uci-defaults/* 2>/dev/null || true
-          echo "=== 最终 overlay 文件清单 ==="
-          find zwrt/files -type f 2>/dev/null | sort
-
-      # Lucky Plan B：官方稳定版 v3.8.1 预编译二进制（release.66666.host）
-      # （2026-12-31 决策：sg350h 定位主路由，DDNS 回归 lucky；不需要 luci
-      #  页面，注入二进制 + procd init，管理页 :16601，账号走私有恢复包）
-      - name: Inject prebuilt lucky (official stable binary, no luci page)
-        run: bash .github/scripts/inject-lucky.sh zwrt
-
-      # ADG 同走 Plan B：与 pt1500 同一共享脚本，彻底绕开 go-mod-cache 病根
-      - name: Inject prebuilt AdGuardHome (official binary, no Go build)
-        run: bash .github/scripts/inject-adguardhome.sh zwrt
-
-      - name: Download all sources
-        working-directory: zwrt
-        run: |
-          make download -j$(nproc) || make download -j1 V=s
-          find dl -size -1024c -exec rm -f {} \; 2>/dev/null || true
-          df -h /
-
-      - name: Build firmware
-        working-directory: zwrt
-        env:
-          ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
-        run: |
-          if [ "${ENABLE_CCACHE}" = "true" ]; then
-            CCACHE_DIR="$PWD/.ccache" ccache -z || true
-          fi
-          set -o pipefail
-          make -j$(nproc) 2>&1 | tee /tmp/build.log \
-            || make -j1 2>&1 | tee -a /tmp/build.log \
-            || make -j1 V=s 2>&1 | tee -a /tmp/build.log
-          df -h /
-          if [ "${ENABLE_CCACHE}" = "true" ]; then
-            echo "===== ccache 命中率统计 ====="
-            CCACHE_DIR="$PWD/.ccache" ccache -s || true
-          fi
-
-
-      # 编译/安装失败时，从落盘日志中自动提取错误详情（apk/opkg 汇总行
-      # "N error; ..." 的具体原因在其前几十行，Actions 界面要翻很久才看得到）
-      - name: Extract install errors
-        if: failure()
-        working-directory: src
-        run: |
-          LOG=/tmp/build.log
-          [ -f "$LOG" ] || { echo "[warn] 无落盘日志，跳过提取"; exit 0; }
-          echo "===== 错误行扫描（grep） ====="
-          grep -nE "Collected errors|ERROR:|opkg_install_cmd|Cannot install|unsatisfied dependency|trying to overwrite|conflicts with" "$LOG" | tail -40 || true
-          echo "===== 汇总行前 30 行上下文 ====="
-          for ln in $(grep -nE "^[0-9]+ error; " "$LOG" | tail -3 | cut -d: -f1); do
-            start=$((ln-30)); [ "$start" -lt 1 ] && start=1
-            echo "----- 汇总行 $ln 之前 -----"
-            sed -n "${start},${ln}p" "$LOG"
-          done
-      - name: List firmware output
-        run: |
-          echo "=== bin/targets/zte/zx279133/ ==="
-          ls -lh zwrt/bin/targets/zte/zx279133/
-
-      - name: Upload firmware artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: zwrt-star_sg350h-${{ steps.src.outputs.sha }}
-          path: zwrt/bin/targets/zte/zx279133/
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Collect release files (firmware + optional kmod feed)
-        env:
-          ALL_KMODS: ${{ inputs.all_kmods || false }}
-        run: |
-          mkdir -p release
-          find zwrt/bin/targets/zte/zx279133 -maxdepth 1 -type f -exec cp -v {} release/ \;
-          if [ "${ALL_KMODS}" = "true" ] && [ -d zwrt/bin/targets/zte/zx279133/packages ]; then
-            # kmod 源 tar：解压后 packages/ 含索引 packages.adb 与全部 kmod-*.apk，
-            # 与本次固件同一 vermagic；放到 GitHub Pages 即可 apk add 按需安装
-            tar -C zwrt/bin/targets/zte/zx279133 -cf - packages | zstd -T0 -9 -o release/zwrt-sg350h-kmods-packages.tar.zst
-          fi
-          ls -lh release/
-
-      - name: Create release with firmware images
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OVERLAY_MODULES: ${{ inputs.overlay_modules || 'base,adguardhome' }}
-        run: |
-          TAG="${{ steps.src.outputs.tag }}"
-          gh release create "$TAG" \
-            --title "ZWRT star_sg350h (${{ steps.src.outputs.repo }} @ ${{ steps.src.outputs.sha }})" \
-            --notes "自动云编译产物
-          - 源码: ${{ steps.src.outputs.repo }} @ ${{ steps.src.outputs.sha }}
-          - 机型: STAR SG350H (star_sg350h, ZX279133)
-          - overlay 模块: ${OVERLAY_MODULES}
-          - 网段: LAN 出厂 192.168.10.1/24, DHCP 192.168.10.11 起 / 上限 90
-          - DNS: AdGuard Home 接管 53 端口 (dnsmasq 退守 54), 管理页 :3000, admin
-          - 配置: /etc/adguardhome/adguardhome.yaml 已预置, work_dir 持久化, 内存上限 128MiB
-          - OTA: LuCI 固件升级插件目标仓库改为 Hudd721/actions-build 即可在线升级
-          - 定位: 主路由（WAN 自配: pon 上建 802.1q VLAN 设备 pon.VID 再跑 PPPoE; PON 注册成功=pon 页 C05）
-          - DDNS: Lucky v3.8.1 预编译二进制（官方发布站, 无 luci 页面, 管理页 :16601）
-          - 主题: Lusion v0.3.4 (cheneylaw/luci-theme-lusion@dabed680, 替代 vantage)
-          - WireGuard: 服务端口 11272/udp (WAN 放行, zone WG 三向 ACCEPT)
-          - WOL: wolultra（etherwake 引擎 + 每客户端定时唤醒, 中文包齐）
-          - UPnP: miniupnpd + luci-app-upnp, 服务默认关闭（LuCI 服务→UPnP 手动启用才生效）
-          - 流量统计: vnStat2 + luci-app-vnstat2 (中文包已启用, 数据库迁移 /etc/vnstat 持久化, 监控 br-lan + WAN)
-          - Samba4: USB 存储共享 (ext4/vfat/exfat/ntfs3 kmod), LuCI 服务→网络共享
-          - 产物: sysupgrade.bin (sysupgrade-tar 格式, master 线 7.3.10 内核)" \
-            --prerelease=false \
-            release/* || \
-          echo "WARN: release creation failed, firmware is still available in artifacts"
-
-      # 只在构建成功后写 dl 缓存：失败/取消的运行不再产生半成品快照，从机制上
-      # 杜绝 go-mod-cache 残缺反复翻车（v2/v3 两次翻车同一病根）
-
-      # ===== 仓库维护（可选，默认关；借鉴 crysister 官方 openwrt-builder.yml 尾部） =====
-      # delete-workflow-runs 用第三方 action；旧 release 用 gh CLI（官方同款理由：
-      # dev-drprasad/delete-older-releases 长期 node20 弃用警告）。
-      # 与官方的差异：本仓库两台设备共用，按 tag 前缀隔离，各留最新 5 个。
-      - name: Housekeeping (delete old runs & releases)
-        if: (!cancelled()) && github.event_name == 'workflow_dispatch' && inputs.housekeeping
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DEVICE_PREFIX: "sg350h-"
-        run: |
-          echo "=== 现有 release（本设备前缀） ==="
-          gh release list --limit 100 --json tagName,createdAt \
-            --jq '.[] | select(.tagName | startswith(env.DEVICE_PREFIX)) | .tagName + "  " + .createdAt' 
-          KEEP=5
-          gh release list --limit 100 --json tagName,createdAt \
-            --jq "[.[] | select(.tagName | startswith(env.DEVICE_PREFIX))] | sort_by(.createdAt) | reverse | .[$KEEP:] | .[].tagName" > /tmp/old-tags.txt
-          while IFS= read -r tag; do
-            if [ -z "$tag" ]; then continue; fi
-            echo "删除本设备旧 release: $tag"
-            gh release delete "$tag" --yes --cleanup-tag || echo "警告：$tag 删除失败，跳过"
-          done < /tmp/old-tags.txt
-          echo "=== 清理旧 workflow runs（保留最近 8 次） ==="
-      - name: Save dl cache (success only)
-        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.enable_ccache) }}
-        uses: actions/cache/save@v4
-        with:
-          path: zwrt/dl
-          key: zwrt-dl-sg350h-v4-${{ github.run_id }}
+    uses: ./.github/workflows/build-core.yml
+    with:
+      device_id: sg350h
+      device_model: star_sg350h
+      artifact_prefix: zwrt-star_sg350h
+      target_dir: zte/zx279133
+      linux_target: zte
+      fw_title: "ZWRT star_sg350h"
+      fw_notes: |
+        - 机型: STAR SG350H (star_sg350h, ZX279133)
+        - 网段: LAN 出厂 192.168.10.1/24, DHCP 192.168.10.11 起 / 上限 90
+        - DNS: AdGuard Home 接管 53 端口 (dnsmasq 退守 54), 管理页 :3000, admin
+        - 配置: /etc/adguardhome/adguardhome.yaml 已预置, work_dir 持久化, 内存上限 128MiB
+        - OTA: LuCI 固件升级插件目标仓库改为 Hudd721/actions-build 即可在线升级
+        - 定位: 主路由（WAN 自配: pon 上建 802.1q VLAN 设备 pon.VID 再跑 PPPoE; PON 注册成功=pon 页 C05）
+        - DDNS: Lucky v3.8.1 预编译二进制（官方发布站, 无 luci 页面, 管理页 :16601）
+        - 主题: Lusion v0.3.4 (cheneylaw/luci-theme-lusion@dabed680, 替代 vantage)
+        - WireGuard: 服务端口 11272/udp (WAN 放行, zone WG 三向 ACCEPT)
+        - WOL: wolultra（etherwake 引擎 + 每客户端定时唤醒, 中文包齐）
+        - UPnP: miniupnpd + luci-app-upnp, 服务默认关闭（LuCI 服务→UPnP 手动启用才生效）
+        - 流量统计: vnStat2 + luci-app-vnstat2 (中文包已启用, 数据库迁移 /etc/vnstat 持久化, 监控 br-lan + WAN)
+        - Samba4: USB 存储共享 (ext4/vfat/exfat/ntfs3 kmod), LuCI 服务→网络共享
+        - 产物: sysupgrade.bin (sysupgrade-tar 格式, master 线 7.3.10 内核)
+      release_glob: "release/*"
+      kmod_tar_name: zwrt-sg350h-kmods-packages
+      source_repo: ${{ inputs.source_repo }}
+      source_branch: ${{ inputs.source_branch }}
+      source_commit: ${{ inputs.source_commit }}
+      config_file: ${{ inputs.config_file }}
+      enable_ccache: ${{ inputs.enable_ccache }}
+      enable_toolchain_cache: false
+      overlay_modules: ${{ inputs.overlay_modules }}
+      housekeeping: ${{ inputs.housekeeping }}
+      all_kmods: ${{ inputs.all_kmods }}
+      adg_prebuilt: true
+      lucky_prebuilt: true
+      # 机型守卫：master 线机型定义在 target/linux/zte/image/pon-onus.mk
+      guard_file: target/linux/zte/image/pon-onus.mk
+      guard_pattern: "Device/star_sg350h"
