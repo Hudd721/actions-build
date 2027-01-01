@@ -17,7 +17,7 @@ on:
       source_commit:
         description: "源码 commit"
         required: false
-        default: "68a89a0"   # 全量 SHA: 68a89a0a38a1bc4015fc5a781e0146bea8cd6a6f（2027-01-01 基线升级：PON O5/EPON LLID 修复 + Wi-Fi WED 稳定性 + zmesh 漫游改进；升级历史见文件尾注释）
+        default: "4819313a768691b91b1fe613b57a0895c693161d"   # 2027-01-01 v52 基线升级（用户指示钉最新）：+16 commit（68a89a0 之后含 719bd46 multi-L2B offload / ae810f2+16f3fac FTTR 漫游与 WED 修复 / 4819313 4-PD SEC+NNP-TU）；前基线 68a89a0 已由 r53 实机验证
       config_file:
         description: "配置文件路径"
         required: true
