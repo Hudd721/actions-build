@@ -1,3 +1,19 @@
+# ============================================================
+# ⚠️ 本 workflow 已搁置（2027-01-01 用户决定）——触发前必读 ⚠️
+#
+# 搁置原因：q30pro 要的是 padavanonly 树的 MTK 闭源无线驱动（mt_wifi），
+# 而当前源 fxfall/ZWRT master 的 mediatek 目标用 mt76 开源无线。
+# padavanonly/immortalwrt-mt798x 仓库现状：最后 commit 2024-11-08，
+# 14 个月无维护，hnat 补丁编译病根无人修，故搁置。
+#
+# 重启时的必做清单：
+#   1. source_repo/branch/commit 切回 padavanonly/immortalwrt-mt798x
+#      （基线 015af9e，openwrt-21.02 线，内核 5.4）
+#   2. configs/q30pro.config 全部重写（6.12 → 5.4 符号差异巨大）
+#   3. 校验清单/注入脚本按 21.02 树包名重核（lucky/ADG feed 结构不同）
+#   4. 先复查 hnat 编译病根是否已有解（社区 fork 或上游修复）
+#   5. 闭源无线驱动的 kmod 依赖与固件分区布局需重新确认
+# ============================================================
 name: Build Q30 Pro (fxfall/ZWRT)
 
 # 设备壳：差异参数 + 触发入口；流水线本体在 build-core.yml

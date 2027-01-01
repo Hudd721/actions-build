@@ -65,9 +65,11 @@ jobs:
         - RTL9617C 特色: PON 管理面板 / QoS v2 / PE 卸载引擎 / FXS 电话口 / IPTV v2 / 多WAN
         - 网络: BBR + CAKE, PPPoE/IPv6 协议页, tproxy/tun 内核模块, 常用诊断工具
         - 插件: WireGuard + AdGuard Home (预配置接管 53 端口, dnsmasq 退守 54) + DDNS(ddns-scripts) + WOL
-        - 主题: Lusion v0.3.4 (cheneylaw/luci-theme-lusion@dabed680, 替代 vantage)
+        - 主题: Lusion 最新版 (每次构建拉取 cheneylaw/luci-theme-lusion 最新 release, 替代 vantage)
         - AdGuardHome: 官方预编译二进制 v1.0.2 (Plan B, 不编译 Go), admin, 管理页 :3000, 内存软上限 128MiB
-        - DDNS: ddns-scripts (LuCI 服务→动态DNS, 常驻≈0 内存; 2026-12-25 替换 ddns-go)
+        - DDNS: ddns-scripts, CF 更新脚本容错增强 (Token/Bearer 与域名格式不再依赖特定写法);
+          私有配置文件 /etc/ddns-private.conf (DDNS_ZONE/DDNS_TOKEN) 开机自动应用, 不存在时不干预
+        - 修复: jsonfilter 对齐 25.12.1 官方修复 (stdin 管道回归 openwrt#22439), 接口法取 IP 等恢复可用
         - WOL: wolultra（etherwake 引擎 + 每客户端定时唤醒, 中文包齐）
         - UPnP: miniupnpd + luci-app-upnp, 服务默认关闭（LuCI 服务→UPnP 手动启用才生效）
         - 流量统计: vnStat2 + luci-app-vnstat2 (中文包已启用, 数据库迁移 /etc/vnstat 持久化, 监控 br-lan + WAN)

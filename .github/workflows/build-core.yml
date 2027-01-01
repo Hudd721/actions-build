@@ -198,6 +198,16 @@ jobs:
           echo "tag=${{ inputs.device_id }}-${DATE}-${SHA}-r${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
       # =========================================================
+      # jsonfilter stdin 管道回归修复（openwrt#22439，25.12.1 官方修复）。
+      # 25.12.0 基线的 jsonfilter-2026.03.12 弄坏管道输入：`ubus call ... |
+      # jsonfilter` 与 `ip ... | jsonfilter` 全部无输出 rc=1，ddns-scripts
+      # 接口法取 IP、jshn 系均受影响。改 Makefile 不在工具链指纹内，
+      # 不触发工具链缓存失效。v53 新增。
+      # =========================================================
+      - name: Patch jsonfilter (stdin regression fix)
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/fix-jsonfilter.sh" "$GITHUB_WORKSPACE/src"
+
+      # =========================================================
       # 工具链指纹：tools/ + toolchain/ + 目标平台定义的文件级哈希。
       # 指纹不变 → 命中缓存跳过 tools+工具链编译；
       # 指纹变化（升级源码/内核版本）→ 未命中 → 正常编译并回写新缓存。

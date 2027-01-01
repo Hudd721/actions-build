@@ -34,6 +34,10 @@ grep -q "^CONFIG_PACKAGE_luci-i18n-rtl9617c-iptv-v2-zh-cn=y" .config || { echo "
 grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-pon=y" .config || { echo "MISSING: luci-app-rtl9617c-pon (PON 管理面板)"; exit 1; }
 grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-qos-v2=y" .config || { echo "MISSING: luci-app-rtl9617c-qos-v2 (QoS 面板)"; exit 1; }
 grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-multiwan=y" .config || { echo "MISSING: luci-app-rtl9617c-multiwan (多WAN面板)"; exit 1; }
+# v53 补：rtl9617c-toys feed 挂件（PON bridge 为核心特色，缺失即失败，防 feed 漂移静默丢包）
+grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-pon-bridge=y" .config || { echo "MISSING: luci-app-rtl9617c-pon-bridge (PON bridge 硬件桥接助手, toys feed)"; exit 1; }
+grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-client-stats=y" .config || { echo "MISSING: luci-app-rtl9617c-client-stats (客户端统计, toys feed)"; exit 1; }
+grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-status-temp=y" .config || { echo "MISSING: luci-app-rtl9617c-status-temp (状态页温度, toys feed)"; exit 1; }
 grep -q "^CONFIG_PACKAGE_rtp2httpd=y" .config || { echo "MISSING: rtp2httpd (IPTV组播转单播)"; exit 1; }
 grep -q "^CONFIG_PACKAGE_luci-app-rtp2httpd=y" .config || { echo "MISSING: luci-app-rtp2httpd (rtp2httpd面板)"; exit 1; }
 grep -q "^CONFIG_PACKAGE_wireguard-tools=y" .config || { echo "MISSING: wireguard-tools"; exit 1; }

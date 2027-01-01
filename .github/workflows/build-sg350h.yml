@@ -17,7 +17,7 @@ on:
       source_commit:
         description: "源码 commit"
         required: false
-        default: "4819313a768691b91b1fe613b57a0895c693161d"   # 2027-01-01 v52 基线升级（用户指示钉最新）：+16 commit（68a89a0 之后含 719bd46 multi-L2B offload / ae810f2+16f3fac FTTR 漫游与 WED 修复 / 4819313 4-PD SEC+NNP-TU）；前基线 68a89a0 已由 r53 实机验证
+        default: "4819313"   # ⚠ default 必须用短 SHA！GitHub 触发面板对 40 位完整 SHA 会截断显示，历史上出现过截断值被提交导致 checkout 失败。全量 SHA: 4819313a768691b91b1fe613b57a0895c693161d（2027-01-01 v52 基线升级，用户指示钉最新：+16 commit，含 719bd46 multi-L2B offload / FTTR 漫游与 WED 修复 / 4-PD SEC+NNP-TU；前基线 68a89a0 已由 r53 实机验证）
       config_file:
         description: "配置文件路径"
         required: true
