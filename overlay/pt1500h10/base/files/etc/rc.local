@@ -1,0 +1,10 @@
+# Put your custom commands here that should be executed once the system init
+# has finished spawning the system.
+# By default this file does nothing.
+
+# DDNS: 开机应用设备本地私有配置（域名/Token 只存于路由器的
+# /etc/ddns-private.conf，不进编译仓库；文件不存在时静默跳过，
+# 手动在 LuCI 配置的 DDNS 不受影响）。v53 新增。
+sh /usr/lib/ddns/apply-private-config.sh
+
+exit 0
