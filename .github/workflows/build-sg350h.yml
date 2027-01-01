@@ -17,7 +17,7 @@ on:
       source_commit:
         description: "源码 commit"
         required: false
-        default: "4819313"   # ⚠ default 必须用短 SHA！GitHub 触发面板对 40 位完整 SHA 会截断显示，历史上出现过截断值被提交导致 checkout 失败。全量 SHA: 4819313a768691b91b1fe613b57a0895c693161d（2027-01-01 v52 基线升级，用户指示钉最新：+16 commit，含 719bd46 multi-L2B offload / FTTR 漫游与 WED 修复 / 4-PD SEC+NNP-TU；前基线 68a89a0 已由 r53 实机验证）
+        default: "c251ac76"   # ⚠ default 必须用短 SHA！GitHub 触发面板对 40 位完整 SHA 会截断显示，历史上出现过截断值被提交导致 checkout 失败。全量 SHA: c251ac765003a566984e67b43f63db8d2b0bdf70（2027-01-02 v54 基线升级，用户指示钉最新：+74 commit（01-01 16:20 至 01-02 02:16），含 pure-L2 PON/VLAN bridge offload L2B/l2b_h（nnp ABI 2.4 固件）、XG-PON/EPON 稳定性大修（O5 重初始化/O4 超时/OMCI 冷启动）、hostapd CVE-2026-162448 FT-SAE backport、zmesh 3D 大版本与漫游修复、v2.1 NPU 协调层；前基线 4819313 为 v52（#54））
       config_file:
         description: "配置文件路径"
         required: true
@@ -64,7 +64,9 @@ jobs:
         - OTA: LuCI 固件升级插件目标仓库改为 Hudd721/actions-build 即可在线升级
         - 定位: 主路由（WAN 自配: pon 上建 802.1q VLAN 设备 pon.VID 再跑 PPPoE; PON 注册成功=pon 页 C05）
         - DDNS: Lucky v3.8.1 预编译二进制（官方发布站, 无 luci 页面, 管理页 :16601）
-        - 主题: Lusion v0.3.4 (cheneylaw/luci-theme-lusion@dabed680, 替代 vantage)
+        - 主题: Lusion 最新版 (每次构建拉取 cheneylaw/luci-theme-lusion 最新 release, 替代 vantage)
+        - 基线: fxfall/ZWRT@c251ac76 (2027-01-02, 含 pure-L2 PON/VLAN bridge offload、
+          XG-PON/EPON 稳定性大修、hostapd CVE-2026-162448 修复、zmesh 3D 大版本)
         - WireGuard: 服务端口 11272/udp (WAN 放行, zone WG 三向 ACCEPT)
         - WOL: wolultra（etherwake 引擎 + 每客户端定时唤醒, 中文包齐）
         - UPnP: miniupnpd + luci-app-upnp, 服务默认关闭（LuCI 服务→UPnP 手动启用才生效）
